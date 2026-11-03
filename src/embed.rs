@@ -1,6 +1,6 @@
 use anyhow::Error;
 use fastembed::{
-    EmbeddingModel, InitOptionsUserDefined, ModelTrait, QuantizationMode, TextEmbedding,
+    EmbeddingModel, InitOptionsUserDefined, ModelTrait, Pooling, QuantizationMode, TextEmbedding,
     TokenizerFiles, UserDefinedEmbeddingModel,
 };
 use once_cell::sync::OnceCell;
@@ -34,7 +34,10 @@ fn initialize_model() -> Result<TextEmbedding, Error> {
             tokenizer_config_file: tokenizer_config,
         },
         output_key: None,
-        pooling: None,
+        // all-MiniLM-L6-v2 was trained with mean pooling. `None` here makes
+        // fastembed fall back to CLS pooling, which yields the [CLS] token's
+        // vector instead of the sentence embedding the model was trained for.
+        pooling: Some(Pooling::Mean),
         quantization: QuantizationMode::None,
     };
 
