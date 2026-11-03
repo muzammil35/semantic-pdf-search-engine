@@ -39,6 +39,7 @@ pub fn extract_and_chunk(pdf_source: PdfSource) -> Result<Vec<Chunk>> {
         .flat_map(|&page_num| {
             // Extract text for this page
             if let Ok(text) = doc.extract_text(&[page_num]) {
+                let text = join_wrapped_lines(&text);
                 splitter
                     .chunks(&text)
                     .filter_map(|chunk| {
@@ -58,6 +59,31 @@ pub fn extract_and_chunk(pdf_source: PdfSource) -> Result<Vec<Chunk>> {
         })
         .collect();
     Ok(chunks)
+}
+
+/// lopdf ends nearly every visual line with `\n`. text-splitter ranks line
+/// breaks above sentence boundaries, so left as-is, chunks get cut at whatever
+/// line happens to fit, usually mid-sentence. Join wrapped lines with a space
+/// and keep only blank lines, as paragraph breaks (`\n\n`), so sentences
+/// become the boundary the splitter prefers.
+pub fn join_wrapped_lines(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut pending_break = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            pending_break = !out.is_empty();
+            continue;
+        }
+        if pending_break {
+            out.push_str("\n\n");
+            pending_break = false;
+        } else if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(line);
+    }
+    out
 }
 
 // Optimized validation function
@@ -562,6 +588,15 @@ pub fn smart_chunk_text(text: &str, chunk_size: usize, remove_headers: bool) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn join_wrapped_lines_keeps_paragraphs_only() {
+        let text = "The quick brown \nfox jumps.\n  \nNew paragraph\nhere.\n";
+        assert_eq!(
+            join_wrapped_lines(text),
+            "The quick brown fox jumps.\n\nNew paragraph here."
+        );
+    }
 
     #[test]
     fn chunks_textbook_like_pages() {
