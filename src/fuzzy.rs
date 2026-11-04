@@ -25,10 +25,19 @@ pub fn fuzzy_search(
         return vec![(pos, pos + needle_len, 1.0)];
     }
 
+    // 2. Exact match ignoring everything but letters and digits. lopdf (chunk
+    // text) and pdfium (this haystack) disagree on formatting: `\r\n` vs a
+    // space, "Record ." vs "Record.", dropped curly quotes and dashes. Those
+    // differences sink Jaro-Winkler on passage-length strings even when every
+    // word matches, so look for the text itself first.
+    if let Some(span) = find_normalized(&haystack, &needle_lower) {
+        return vec![(span.0, span.1, 1.0)];
+    }
+
     let window_min = needle_len;
     let window_max = (needle_len as f32 * 1.3).ceil() as usize;
 
-    // 2. Anchor search — use a short prefix to find candidate positions cheaply
+    // 3. Anchor search — use a short prefix to find candidate positions cheaply
     let anchor_len = (needle_len / 6).clamp(2, 8);
     let anchor = &needle_lower[..anchor_len];
 
@@ -42,7 +51,7 @@ pub fn fuzzy_search(
         }
     }
 
-    // 3. Sparse fallback if anchor found nothing
+    // 4. Sparse fallback if anchor found nothing
     if candidate_starts.is_empty() {
         let step = (needle_len / 4).max(1);
         for i in (0..haystack_len.saturating_sub(window_min - 1)).step_by(step) {
@@ -99,6 +108,24 @@ pub fn fuzzy_search(
 fn find_exact(haystack: &[char], needle: &[char]) -> Option<usize> {
     let n = needle.len();
     haystack.windows(n).position(|w| w == needle)
+}
+
+/// Exact search over only the alphanumeric characters of both inputs (both
+/// already lowercased). Returns the matched span as indices into `haystack`,
+/// from the first to just past the last matched character.
+fn find_normalized(haystack: &[char], needle: &[char]) -> Option<(usize, usize)> {
+    let (positions, hay): (Vec<usize>, Vec<char>) = haystack
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.is_alphanumeric())
+        .map(|(i, c)| (i, *c))
+        .unzip();
+    let needle: Vec<char> = needle.iter().copied().filter(|c| c.is_alphanumeric()).collect();
+    if needle.is_empty() || needle.len() > hay.len() {
+        return None;
+    }
+    let start = hay.windows(needle.len()).position(|w| w == needle.as_slice())?;
+    Some((positions[start], positions[start + needle.len() - 1] + 1))
 }
 
 pub fn jaro_winkler(a: &[char], b: &[char]) -> f32 {
@@ -193,6 +220,26 @@ mod tests {
     /// Wrap a plain string into the (pdf_char_idx, char) format fuzzy_search expects.
     fn char_entries(s: &str) -> Vec<(usize, char)> {
         s.chars().enumerate().collect()
+    }
+
+    #[test]
+    fn fuzzy_search_matches_passage_despite_extraction_formatting() {
+        // Real pair from soc.pdf: pdfium haystack vs lopdf chunk text.
+        let haystack = char_entries(
+            "NEL\r\n6 PART 1 Crime and Society\r\nRecord. Black and his partners discovered a \
+             formula for increasing profits. They\r\nfired 40 percent of the employees",
+        );
+        let needle = chars(
+            "record . black and his partners discovered a formula for increasing profits. \
+             they fired 40 percent of the employees",
+        );
+        let results = fuzzy_search(&haystack, &needle, 0.85);
+        assert_eq!(results.len(), 1);
+        let (start, end, score) = results[0];
+        assert_eq!(score, 1.0);
+        let matched: String = haystack[start..end].iter().map(|(_, c)| *c).collect();
+        assert!(matched.starts_with("Record."), "{matched:?}");
+        assert!(matched.ends_with("employees"), "{matched:?}");
     }
 
     #[test]
