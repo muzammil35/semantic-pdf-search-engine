@@ -2,15 +2,15 @@
 
 use anyhow::Result;
 use axum::{
+    Json,
     body::Bytes,
     extract::{Multipart, State},
     http::StatusCode,
     response::IntoResponse,
-    Json,
 };
+use qdrant_client::Qdrant;
 use std::sync::Arc;
 use std::time::Instant;
-use qdrant_client::Qdrant;
 use uuid::Uuid;
 use vb::{chunk, embed, extract, qdrant};
 
@@ -26,7 +26,10 @@ pub async fn handle_upload(
             continue;
         }
 
-        let filename = field.file_name().ok_or_else(|| anyhow::anyhow!("Missing filename"))?.to_string();
+        let filename = field
+            .file_name()
+            .ok_or_else(|| anyhow::anyhow!("Missing filename"))?
+            .to_string();
         let data = field.bytes().await?;
 
         println!("Received file: {} ({} bytes)", filename, data.len());
@@ -72,7 +75,9 @@ pub async fn handle_upload(
         return Ok((StatusCode::OK, Json(UploadResponse { id })));
     }
 
-    Err(AppError::from(anyhow::anyhow!("No PDF field found in multipart body")))
+    Err(AppError::from(anyhow::anyhow!(
+        "No PDF field found in multipart body"
+    )))
 }
 
 async fn process_file(filename: &str, pdf_data: Bytes, client: Arc<Qdrant>) -> Result<String> {

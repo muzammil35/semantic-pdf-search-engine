@@ -2,8 +2,8 @@
 
 use anyhow::Result;
 use axum::{
-    extract::{Query, State},
     Json,
+    extract::{Query, State},
 };
 use qdrant_client::Qdrant;
 use qdrant_client::qdrant::value::Kind;
@@ -26,7 +26,11 @@ pub async fn search_with_bboxes(
         Ok(name) => name,
         Err(e) => {
             eprintln!("Error resolving file name for id {}: {:?}", params.id, e);
-            return Err(AppError::from(anyhow::anyhow!("Error resolving file name for id {}: {:?}", params.id, e)))
+            return Err(AppError::from(anyhow::anyhow!(
+                "Error resolving file name for id {}: {:?}",
+                params.id,
+                e
+            )));
         }
     };
 
@@ -34,8 +38,16 @@ pub async fn search_with_bboxes(
     let search_results = match run_search_api(&state.qdrant, &file_name, &params.q).await {
         Ok(results) => results,
         Err(e) => {
-            eprintln!("Error querying Qdrant for file '{}', query '{}': {:?}", file_name, params.q, e);
-            return Err(AppError::from(anyhow::anyhow!("Error querying Qdrant for file '{}', query '{}': {:?}", file_name, params.q, e)))
+            eprintln!(
+                "Error querying Qdrant for file '{}', query '{}': {:?}",
+                file_name, params.q, e
+            );
+            return Err(AppError::from(anyhow::anyhow!(
+                "Error querying Qdrant for file '{}', query '{}': {:?}",
+                file_name,
+                params.q,
+                e
+            )));
         }
     };
 
@@ -48,7 +60,11 @@ pub async fn search_with_bboxes(
         Ok(b) => b,
         Err(e) => {
             eprintln!("Error getting PDF bytes for id {}: {:?}", params.id, e);
-            return Err(AppError::from(anyhow::anyhow!("Error getting PDF bytes for id {}: {:?}", params.id, e)))
+            return Err(AppError::from(anyhow::anyhow!(
+                "Error getting PDF bytes for id {}: {:?}",
+                params.id,
+                e
+            )));
         }
     };
 
@@ -56,8 +72,15 @@ pub async fn search_with_bboxes(
     let highlights = match compute_highlights(&bytes, &search_results) {
         Ok(h) => h,
         Err(e) => {
-            eprintln!("Error computing highlights for file '{}': {:?}", file_name, e);
-            return Err(AppError::from(anyhow::anyhow!("Error computing highlights for file '{}': {:?}", file_name, e)))
+            eprintln!(
+                "Error computing highlights for file '{}': {:?}",
+                file_name, e
+            );
+            return Err(AppError::from(anyhow::anyhow!(
+                "Error computing highlights for file '{}': {:?}",
+                file_name,
+                e
+            )));
         }
     };
 
@@ -84,7 +107,11 @@ async fn get_pdf_bytes(state: &AppState, id: &str) -> Result<Vec<u8>> {
         .ok_or_else(|| anyhow::anyhow!("No bytes found for id: {}", id))
 }
 
-async fn run_search_api(client: &Qdrant, file_name: &str, query: &str) -> Result<Vec<SearchResult>> {
+async fn run_search_api(
+    client: &Qdrant,
+    file_name: &str,
+    query: &str,
+) -> Result<Vec<SearchResult>> {
     let query = query.trim();
     if query.is_empty() {
         return Ok(vec![]);
@@ -114,7 +141,8 @@ async fn run_search_api(client: &Qdrant, file_name: &str, query: &str) -> Result
 
 fn compute_highlights(bytes: &[u8], search_results: &[SearchResult]) -> Result<Vec<PageHighlight>> {
     let pdfium = get_pdfium();
-    let doc = pdfium.load_pdf_from_byte_slice(bytes, None)
+    let doc = pdfium
+        .load_pdf_from_byte_slice(bytes, None)
         .map_err(|e| anyhow::anyhow!("PDFium load failed: {:?}", e))?;
     let mut highlights: Vec<PageHighlight> = Vec::new();
 
@@ -160,7 +188,6 @@ fn compute_highlights(bytes: &[u8], search_results: &[SearchResult]) -> Result<V
             .collect();
 
         for (entry_start, entry_end, _score) in snapped_matches {
-
             let pdf_char_indices: Vec<usize> = char_entries[entry_start..entry_end]
                 .iter()
                 .map(|(pdf_idx, _)| *pdf_idx)

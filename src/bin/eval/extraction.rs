@@ -105,10 +105,19 @@ fn extract(ex: Extractor, path: &Path, pages: &[u32], pdfium: &Pdfium) -> Result
             Ok(pages
                 .iter()
                 .map(|&p| {
-                    let Ok(page) = doc.extract_structured((p - 1) as usize) else { return String::new() };
+                    let Ok(page) = doc.extract_structured((p - 1) as usize) else {
+                        return String::new();
+                    };
                     page.regions
                         .iter()
-                        .filter(|r| matches!(r.kind, RegionRole::BodyBlock | RegionRole::StructuralHeading { .. } | RegionRole::MarginalLabel))
+                        .filter(|r| {
+                            matches!(
+                                r.kind,
+                                RegionRole::BodyBlock
+                                    | RegionRole::StructuralHeading { .. }
+                                    | RegionRole::MarginalLabel
+                            )
+                        })
                         .map(|r| r.text.trim())
                         .filter(|t| !t.is_empty())
                         .collect::<Vec<_>>()
@@ -122,8 +131,14 @@ fn extract(ex: Extractor, path: &Path, pages: &[u32], pdfium: &Pdfium) -> Result
                 vb::extract::PdfSource::Path(path.to_string_lossy().to_string()),
                 |p| wanted.contains(&p),
             )?;
-            let by_number: HashMap<u32, String> = got.into_iter().map(|p| (p.page_num as u32, p.content)).collect();
-            Ok(pages.iter().map(|p| by_number.get(p).cloned().unwrap_or_default()).collect())
+            let by_number: HashMap<u32, String> = got
+                .into_iter()
+                .map(|p| (p.page_num as u32, p.content))
+                .collect();
+            Ok(pages
+                .iter()
+                .map(|p| by_number.get(p).cloned().unwrap_or_default())
+                .collect())
         }
         Extractor::OxidePlain => {
             let doc = pdf_oxide::PdfDocument::open(path).map_err(|e| anyhow!("pdf_oxide: {e}"))?;
@@ -131,7 +146,8 @@ fn extract(ex: Extractor, path: &Path, pages: &[u32], pdfium: &Pdfium) -> Result
             Ok(pages
                 .iter()
                 .map(|&p| {
-                    doc.to_plain_text((p - 1) as usize, &options).unwrap_or_default()
+                    doc.to_plain_text((p - 1) as usize, &options)
+                        .unwrap_or_default()
                 })
                 .collect())
         }
@@ -141,7 +157,12 @@ fn extract(ex: Extractor, path: &Path, pages: &[u32], pdfium: &Pdfium) -> Result
 /// Whether pdf_oxide trusts the book's tagged-PDF structure tree.
 fn tagged(path: &Path) -> String {
     match pdf_oxide::PdfDocument::open(path) {
-        Ok(doc) => if doc.prefers_structure_reading_order() { "tagged" } else { "untagged" }.into(),
+        Ok(doc) => if doc.prefers_structure_reading_order() {
+            "tagged"
+        } else {
+            "untagged"
+        }
+        .into(),
         Err(_) => "?".into(),
     }
 }
@@ -192,7 +213,11 @@ impl Stats {
         }
         for para in joined.split("\n\n").skip(1) {
             self.paragraph_breaks += 1;
-            if para.chars().next().is_some_and(|c| c.is_lowercase() || ",.;)".contains(c)) {
+            if para
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_lowercase() || ",.;)".contains(c))
+            {
                 self.broken_breaks += 1;
             }
         }
@@ -210,7 +235,10 @@ impl Stats {
         self.hyphen_residue += hyphen_residue(&joined);
         for c in joined.chars() {
             self.chars += 1;
-            if c == '\u{FFFD}' || (c.is_control() && c != '\n' && c != '\t') || ('\u{E000}'..='\u{F8FF}').contains(&c) {
+            if c == '\u{FFFD}'
+                || (c.is_control() && c != '\n' && c != '\t')
+                || ('\u{E000}'..='\u{F8FF}').contains(&c)
+            {
                 self.bad_chars += 1;
                 *self.bad_kinds.entry(c).or_default() += 1;
             }
@@ -218,7 +246,13 @@ impl Stats {
     }
 
     fn cells(&self) -> String {
-        let pct = |a: usize, b: usize| if b == 0 { 0.0 } else { 100.0 * a as f64 / b as f64 };
+        let pct = |a: usize, b: usize| {
+            if b == 0 {
+                0.0
+            } else {
+                100.0 * a as f64 / b as f64
+            }
+        };
         let per = |a: usize, b: usize| if b == 0 { 0.0 } else { a as f64 / b as f64 };
         let mut lens = self.sentence_chars.clone();
         lens.sort_unstable();
@@ -239,8 +273,16 @@ impl Stats {
     fn top_bad_chars(&self) -> String {
         let mut kinds: Vec<_> = self.bad_kinds.iter().collect();
         kinds.sort_by(|a, b| b.1.cmp(a.1));
-        let kinds: Vec<String> = kinds.iter().take(5).map(|(c, n)| format!("U+{:04X}×{n}", **c as u32)).collect();
-        if kinds.is_empty() { "none".into() } else { kinds.join(", ") }
+        let kinds: Vec<String> = kinds
+            .iter()
+            .take(5)
+            .map(|(c, n)| format!("U+{:04X}×{n}", **c as u32))
+            .collect();
+        if kinds.is_empty() {
+            "none".into()
+        } else {
+            kinds.join(", ")
+        }
     }
 }
 
@@ -257,7 +299,12 @@ fn words(text: &str) -> impl Iterator<Item = String> + '_ {
 fn hyphen_residue(text: &str) -> usize {
     let c: Vec<char> = text.chars().collect();
     c.windows(4)
-        .filter(|w| w[0].is_lowercase() && matches!(w[1], '-' | '\u{2}') && w[2] == ' ' && w[3].is_lowercase())
+        .filter(|w| {
+            w[0].is_lowercase()
+                && matches!(w[1], '-' | '\u{2}')
+                && w[2] == ' '
+                && w[3].is_lowercase()
+        })
         .count()
 }
 
@@ -285,7 +332,10 @@ fn agreement(a: &HashMap<String, usize>, b: &HashMap<String, usize>) -> f64 {
     if na + nb == 0 {
         return 1.0;
     }
-    let common: usize = a.iter().map(|(w, n)| (*n).min(*b.get(w).unwrap_or(&0))).sum();
+    let common: usize = a
+        .iter()
+        .map(|(w, n)| (*n).min(*b.get(w).unwrap_or(&0)))
+        .sum();
     2.0 * common as f64 / (na + nb) as f64
 }
 
@@ -297,7 +347,11 @@ pub fn pdfium() -> Result<Pdfium> {
 }
 
 pub fn run(books: &[Book], out: &Path, args: &Args) -> Result<()> {
-    let extractors: Vec<Extractor> = if args.extractors.is_empty() { ALL.to_vec() } else { args.extractors.clone() };
+    let extractors: Vec<Extractor> = if args.extractors.is_empty() {
+        ALL.to_vec()
+    } else {
+        args.extractors.clone()
+    };
     let out = out.join("extraction");
     let samples_dir = out.join("samples");
     std::fs::create_dir_all(&samples_dir)?;
@@ -328,8 +382,14 @@ pub fn run(books: &[Book], out: &Path, args: &Args) -> Result<()> {
         }
         eprintln!();
 
-        let counts: Vec<HashMap<String, usize>> = texts.iter().map(|(_, t)| word_counts(&t.join("\n"))).collect();
-        let bigrams: Vec<HashMap<String, usize>> = texts.iter().map(|(_, t)| bigram_counts(&t.join("\n"))).collect();
+        let counts: Vec<HashMap<String, usize>> = texts
+            .iter()
+            .map(|(_, t)| word_counts(&t.join("\n")))
+            .collect();
+        let bigrams: Vec<HashMap<String, usize>> = texts
+            .iter()
+            .map(|(_, t)| bigram_counts(&t.join("\n")))
+            .collect();
         let sizes: Vec<usize> = counts.iter().map(|c| c.values().sum()).collect();
         let best = sizes.iter().copied().max().unwrap_or(0).max(1);
         total_best += best;
@@ -341,11 +401,27 @@ pub fn run(books: &[Book], out: &Path, args: &Args) -> Result<()> {
                 totals.entry(*ex).or_default().add_page(t);
             }
             *total_words.entry(*ex).or_default() += sizes[i];
-            let others: Vec<f64> = (0..texts.len()).filter(|&j| j != i).map(|j| agreement(&counts[i], &counts[j])).collect();
-            let order: Vec<f64> = (0..texts.len()).filter(|&j| j != i).map(|j| agreement(&bigrams[i], &bigrams[j])).collect();
-            let mean = |v: &[f64]| if v.is_empty() { "–".to_string() } else { format!("{:.2}", v.iter().sum::<f64>() / v.len() as f64) };
+            let others: Vec<f64> = (0..texts.len())
+                .filter(|&j| j != i)
+                .map(|j| agreement(&counts[i], &counts[j]))
+                .collect();
+            let order: Vec<f64> = (0..texts.len())
+                .filter(|&j| j != i)
+                .map(|j| agreement(&bigrams[i], &bigrams[j]))
+                .collect();
+            let mean = |v: &[f64]| {
+                if v.is_empty() {
+                    "–".to_string()
+                } else {
+                    format!("{:.2}", v.iter().sum::<f64>() / v.len() as f64)
+                }
+            };
             let (agree, order) = (mean(&others), mean(&order));
-            let label = if i == 0 { format!("{} ({})", book.label(), tagged(&book.path)) } else { String::new() };
+            let label = if i == 0 {
+                format!("{} ({})", book.label(), tagged(&book.path))
+            } else {
+                String::new()
+            };
             writeln!(
                 table,
                 "| {label} | {} | {} | {:.0}% | {agree} | {order} |",
@@ -360,8 +436,17 @@ pub fn run(books: &[Book], out: &Path, args: &Args) -> Result<()> {
     for &ex in &extractors {
         if let Some(st) = totals.get(&ex) {
             let cov = 100.0 * *total_words.get(&ex).unwrap_or(&0) as f64 / total_best.max(1) as f64;
-            let label = if ex == extractors[0] { "**all books**" } else { "" };
-            writeln!(table, "| {label} | {} | {} | {cov:.0}% | | |", ex.name(), st.cells())?;
+            let label = if ex == extractors[0] {
+                "**all books**"
+            } else {
+                ""
+            };
+            writeln!(
+                table,
+                "| {label} | {} | {} | {cov:.0}% | | |",
+                ex.name(),
+                st.cells()
+            )?;
         }
     }
     writeln!(table, "\nMost common bad chars:")?;
@@ -402,8 +487,17 @@ pub fn run(books: &[Book], out: &Path, args: &Args) -> Result<()> {
 
 /// Writes `show` pages per book: each extractor's raw and joined text, with
 /// line ends and kept paragraph breaks marked.
-fn write_samples(dir: &Path, book: &Book, pages: &[u32], texts: &[(Extractor, Vec<String>)], show: usize) -> Result<()> {
-    let mut md = format!("# {}\n\n⏎ = newline from the extractor. ¶ = paragraph break kept by join_wrapped_lines.\n\n", book.label());
+fn write_samples(
+    dir: &Path,
+    book: &Book,
+    pages: &[u32],
+    texts: &[(Extractor, Vec<String>)],
+    show: usize,
+) -> Result<()> {
+    let mut md = format!(
+        "# {}\n\n⏎ = newline from the extractor. ¶ = paragraph break kept by join_wrapped_lines.\n\n",
+        book.label()
+    );
     let n = pages.len();
     let show = show.min(n).max(1);
     for i in (0..show).map(|k| k * n / show) {
@@ -411,9 +505,18 @@ fn write_samples(dir: &Path, book: &Book, pages: &[u32], texts: &[(Extractor, Ve
         for (ex, t) in texts {
             let raw = &t[i];
             let marked = raw.replace("\r\n", "\n").replace('\n', "⏎\n");
-            writeln!(md, "### {}: raw\n\n```text\n{}\n```\n", ex.name(), marked.trim_end())?;
+            writeln!(
+                md,
+                "### {}: raw\n\n```text\n{}\n```\n",
+                ex.name(),
+                marked.trim_end()
+            )?;
             let joined = join_wrapped_lines(raw).replace("\n\n", "\n\n¶ ");
-            writeln!(md, "### {}: after join_wrapped_lines\n\n```text\n{joined}\n```\n", ex.name())?;
+            writeln!(
+                md,
+                "### {}: after join_wrapped_lines\n\n```text\n{joined}\n```\n",
+                ex.name()
+            )?;
         }
     }
     std::fs::write(dir.join(format!("{}__{}.md", book.subject, book.name)), md)?;
@@ -433,11 +536,23 @@ pub struct SpeedArgs {
 /// Times extracting every page of each book with each extractor, including
 /// opening the file.
 pub fn speed(books: &[Book], args: &SpeedArgs) -> Result<()> {
-    let extractors: Vec<Extractor> = if args.extractors.is_empty() { ALL.to_vec() } else { args.extractors.clone() };
+    let extractors: Vec<Extractor> = if args.extractors.is_empty() {
+        ALL.to_vec()
+    } else {
+        args.extractors.clone()
+    };
     let pdfium = pdfium()?;
     let names: Vec<&str> = extractors.iter().map(|e| e.name()).collect();
-    println!("| book | pages | {} |{}", names.join(" | "), if args.embed { " embed chunks |" } else { "" });
-    println!("|---|---|{}{}", "---|".repeat(names.len()), if args.embed { "---|" } else { "" });
+    println!(
+        "| book | pages | {} |{}",
+        names.join(" | "),
+        if args.embed { " embed chunks |" } else { "" }
+    );
+    println!(
+        "|---|---|{}{}",
+        "---|".repeat(names.len()),
+        if args.embed { "---|" } else { "" }
+    );
     let mut totals = vec![Duration::ZERO; extractors.len()];
     for book in books {
         let n = page_count(&book.path)?;
@@ -448,19 +563,32 @@ pub fn speed(books: &[Book], args: &SpeedArgs) -> Result<()> {
             let ok = extract(ex, &book.path, &all, &pdfium).is_ok();
             let d = t.elapsed();
             totals[i] += d;
-            cells.push(if ok { format!("{:.2}s", d.as_secs_f64()) } else { "failed".into() });
+            cells.push(if ok {
+                format!("{:.2}s", d.as_secs_f64())
+            } else {
+                "failed".into()
+            });
         }
         let mut embed_cell = String::new();
         if args.embed {
-            let chunks = vb::chunk::extract_and_chunk(vb::extract::PdfSource::Path(book.path.to_string_lossy().to_string()))?;
+            let chunks = vb::chunk::extract_and_chunk(vb::extract::PdfSource::Path(
+                book.path.to_string_lossy().to_string(),
+            ))?;
             let count = chunks.len();
             let t = Instant::now();
             vb::embed::get_embeddings(chunks)?;
             embed_cell = format!(" {:.1}s ({count} chunks) |", t.elapsed().as_secs_f64());
         }
-        println!("| {} | {n} | {} |{embed_cell}", book.label(), cells.join(" | "));
+        println!(
+            "| {} | {n} | {} |{embed_cell}",
+            book.label(),
+            cells.join(" | ")
+        );
     }
-    let totals: Vec<String> = totals.iter().map(|d| format!("**{:.1}s**", d.as_secs_f64())).collect();
+    let totals: Vec<String> = totals
+        .iter()
+        .map(|d| format!("**{:.1}s**", d.as_secs_f64()))
+        .collect();
     println!("| **total** | | {} |", totals.join(" | "));
     Ok(())
 }

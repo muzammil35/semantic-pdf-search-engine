@@ -1,4 +1,4 @@
-use crate::extract::{PdfSource, extract_pages};
+use crate::extract::{Page, PdfSource, extract_pages};
 use anyhow::Result;
 use text_splitter::TextSplitter;
 
@@ -8,19 +8,27 @@ pub struct Chunk {
     pub page: u16,
 }
 
-/// Extracts a PDF and splits each page into chunks of at most 500 chars,
-/// dropping fragments `is_valid_chunk` rejects.
+/// Extracts a PDF and chunks it with `chunk_pages`.
 pub fn extract_and_chunk(pdf_source: PdfSource) -> Result<Vec<Chunk>> {
+    Ok(chunk_pages(&extract_pages(pdf_source)?))
+}
+
+/// Splits each page into chunks of at most 500 chars, dropping fragments
+/// `is_valid_chunk` rejects. Chunks never cross a page boundary.
+pub fn chunk_pages(pages: &[Page]) -> Vec<Chunk> {
     let splitter = TextSplitter::new(500);
     let mut chunks = Vec::new();
-    for page in extract_pages(pdf_source)? {
+    for page in pages {
         for text in splitter.chunks(&page.content) {
             if is_valid_chunk(text) {
-                chunks.push(Chunk { content: text.to_string(), page: page.page_num });
+                chunks.push(Chunk {
+                    content: text.to_string(),
+                    page: page.page_num,
+                });
             }
         }
     }
-    Ok(chunks)
+    chunks
 }
 
 /// Rejects fragments not worth indexing: too short, too few words, mostly

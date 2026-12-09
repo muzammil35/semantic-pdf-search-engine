@@ -1,13 +1,11 @@
+use crate::types::AppState;
+use axum::extract::{Query, State};
 use axum::{
-    extract::{Query, State},
-};
-use axum::{
-    response::{IntoResponse, Json, Response},
     http::StatusCode,
+    response::{IntoResponse, Json, Response},
 };
-use std::collections::HashMap;
 use serde_json::json;
-use crate::types::{AppState};
+use std::collections::HashMap;
 
 // handlers/ready.rs
 pub async fn is_ready(

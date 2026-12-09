@@ -1,11 +1,11 @@
 // src/types.rs
 
+use qdrant_client::Qdrant;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::Arc;
 use tokio::sync::RwLock;
-use qdrant_client::Qdrant;
-use serde::{Deserialize, Serialize};
 
 // --- Type aliases for shared state maps ---
 pub type IdToFilenameMap = Arc<RwLock<HashMap<String, String>>>;

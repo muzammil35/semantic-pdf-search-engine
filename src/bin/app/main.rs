@@ -5,25 +5,25 @@ mod handlers;
 mod pdf;
 mod types;
 
-use std::{collections::HashSet, net::SocketAddr};
-use std::sync::Arc;
 use std::collections::HashMap;
 use std::fs;
+use std::sync::Arc;
+use std::{collections::HashSet, net::SocketAddr};
 
 use axum::{
     Router,
     extract::DefaultBodyLimit,
-    response::{Html},
-    routing::{get, post},
     http::StatusCode,
+    response::Html,
+    routing::{get, post},
 };
 use qdrant_client::Qdrant;
 use tokio::sync::RwLock;
 use tower_http::services::ServeDir;
 use vb::qdrant;
 
-use types::{AppState, IdToBytesMap, IdToFilenameMap, IdReadyMap};
-use handlers::{upload::handle_upload, search::search_with_bboxes, ready::is_ready};
+use handlers::{ready::is_ready, search::search_with_bboxes, upload::handle_upload};
+use types::{AppState, IdReadyMap, IdToBytesMap, IdToFilenameMap};
 
 #[tokio::main]
 async fn main() {

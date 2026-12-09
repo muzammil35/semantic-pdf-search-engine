@@ -1,10 +1,12 @@
 //! Evaluation harness for the extraction and chunking pipeline.
 //!
 //!   cargo run --release --bin eval -- extraction
+//!   cargo run --release --bin eval -- chunking
 //!
 //! Every subcommand prints a summary and writes markdown under `eval/out/`
 //! so the numbers can be checked against the text they came from.
 
+mod chunking;
 mod corpus;
 mod extraction;
 
@@ -35,6 +37,12 @@ enum Command {
     Extraction(extraction::Args),
     /// Time full-book extraction with each extractor.
     Speed(extraction::SpeedArgs),
+    /// Measure chunk quality: stats on real pages, and topic purity on
+    /// stitched passages where the topic boundaries are known.
+    Chunking(chunking::Args),
+    /// Write a sample of prose paragraphs per book, for writing retrieval
+    /// questions.
+    Passages(chunking::PassagesArgs),
 }
 
 fn main() -> Result<()> {
@@ -46,5 +54,7 @@ fn main() -> Result<()> {
     match cli.command {
         Command::Extraction(args) => extraction::run(&books, &cli.out, &args),
         Command::Speed(args) => extraction::speed(&books, &args),
+        Command::Chunking(args) => chunking::run(&books, &cli.out, &args),
+        Command::Passages(args) => chunking::passages(&books, &cli.out, &args),
     }
 }

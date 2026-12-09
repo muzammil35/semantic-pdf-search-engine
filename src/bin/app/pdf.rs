@@ -1,9 +1,9 @@
 // src/pdf.rs
 
-use std::sync::OnceLock;
+use crate::types::CharBbox;
 use anyhow::Result;
 use pdfium_render::prelude::*;
-use crate::types::CharBbox;
+use std::sync::OnceLock;
 
 static PDFIUM: OnceLock<Pdfium> = OnceLock::new();
 
@@ -66,7 +66,12 @@ pub fn extract_char_bboxes(
             }
             result.push(current.take().unwrap());
         }
-        current = Some(CharBbox { x, y, width, height });
+        current = Some(CharBbox {
+            x,
+            y,
+            width,
+            height,
+        });
     }
 
     if let Some(r) = current {

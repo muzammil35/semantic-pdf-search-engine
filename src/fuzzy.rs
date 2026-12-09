@@ -120,11 +120,17 @@ fn find_normalized(haystack: &[char], needle: &[char]) -> Option<(usize, usize)>
         .filter(|(_, c)| c.is_alphanumeric())
         .map(|(i, c)| (i, *c))
         .unzip();
-    let needle: Vec<char> = needle.iter().copied().filter(|c| c.is_alphanumeric()).collect();
+    let needle: Vec<char> = needle
+        .iter()
+        .copied()
+        .filter(|c| c.is_alphanumeric())
+        .collect();
     if needle.is_empty() || needle.len() > hay.len() {
         return None;
     }
-    let start = hay.windows(needle.len()).position(|w| w == needle.as_slice())?;
+    let start = hay
+        .windows(needle.len())
+        .position(|w| w == needle.as_slice())?;
     Some((positions[start], positions[start + needle.len() - 1] + 1))
 }
 

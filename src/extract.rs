@@ -6,6 +6,13 @@ pub enum PdfSource {
     Bytes(Vec<u8>),
 }
 
+/// One page of extracted text. `page_num` is 1-based.
+#[derive(Debug)]
+pub struct Page {
+    pub content: String,
+    pub page_num: u16,
+}
+
 /// Extracts every page's text in page order, with wrapped lines joined.
 /// `page_num` is 1-based.
 pub fn extract_pages(pdf_source: PdfSource) -> Result<Vec<Page>> {
@@ -37,12 +44,17 @@ pub fn extract_raw_pages(pdf_source: PdfSource, keep: impl Fn(u32) -> bool) -> R
         PdfSource::Bytes(bytes) => PdfDocument::from_bytes(bytes),
     }
     .map_err(|e| anyhow!("cannot open PDF: {e}"))?;
-    let page_count = doc.page_count().map_err(|e| anyhow!("cannot count pages: {e}"))?;
+    let page_count = doc
+        .page_count()
+        .map_err(|e| anyhow!("cannot count pages: {e}"))?;
     let pages = (1..=page_count as u32)
         .filter(|&p| keep(p))
         .filter_map(|p| {
             let text = doc.extract_text((p - 1) as usize).ok()?;
-            Some(Page { content: text, page_num: p as u16 })
+            Some(Page {
+                content: text,
+                page_num: p as u16,
+            })
         })
         .collect();
     Ok(pages)
@@ -72,13 +84,6 @@ pub fn join_wrapped_lines(text: &str) -> String {
         out.push_str(line);
     }
     out
-}
-
-/// One page of extracted text. `page_num` is 1-based.
-#[derive(Debug)]
-pub struct Page {
-    pub content: String,
-    pub page_num: u16,
 }
 
 #[cfg(test)]
