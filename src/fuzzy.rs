@@ -25,9 +25,9 @@ pub fn fuzzy_search(
         return vec![(pos, pos + needle_len, 1.0)];
     }
 
-    // 2. Exact match ignoring everything but letters and digits. lopdf (chunk
-    // text) and pdfium (this haystack) disagree on formatting: `\r\n` vs a
-    // space, "Record ." vs "Record.", dropped curly quotes and dashes. Those
+    // 2. Exact match ignoring everything but letters and digits. The chunk
+    // extractor and pdfium (this haystack) can disagree on formatting: `\r\n`
+    // vs a space, "Record ." vs "Record.", dropped curly quotes and dashes. Those
     // differences sink Jaro-Winkler on passage-length strings even when every
     // word matches, so look for the text itself first.
     if let Some(span) = find_normalized(&haystack, &needle_lower) {

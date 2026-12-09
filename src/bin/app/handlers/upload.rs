@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Instant;
 use qdrant_client::Qdrant;
 use uuid::Uuid;
-use vb::{chunk, embed, qdrant};
+use vb::{chunk, embed, extract, qdrant};
 
 use crate::errors::AppError;
 use crate::types::{AppState, UploadResponse};
@@ -76,7 +76,7 @@ pub async fn handle_upload(
 }
 
 async fn process_file(filename: &str, pdf_data: Bytes, client: Arc<Qdrant>) -> Result<String> {
-    let chunks = chunk::extract_and_chunk(chunk::PdfSource::Bytes(pdf_data.to_vec()))?;
+    let chunks = chunk::extract_and_chunk(extract::PdfSource::Bytes(pdf_data.to_vec()))?;
     let embedded_chunks = embed::get_embeddings(chunks)?;
     let unique_filename =
         qdrant::store_embeddings(&client, "embedded_pdfs", filename, embedded_chunks).await?;

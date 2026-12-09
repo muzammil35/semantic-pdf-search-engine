@@ -1,88 +1,96 @@
+use anyhow::{Result, anyhow};
 use pdf_oxide::PdfDocument;
-use rayon::prelude::*;
-use serde::Deserialize;
 
-#[derive(Deserialize)]
-struct PageDTO {
-    page: u16,
-    text: String,
+pub enum PdfSource {
+    Path(String),
+    Bytes(Vec<u8>),
 }
 
+/// Extracts every page's text in page order, with wrapped lines joined.
+/// `page_num` is 1-based.
+pub fn extract_pages(pdf_source: PdfSource) -> Result<Vec<Page>> {
+    extract_pages_filtered(pdf_source, |_| true)
+}
+
+/// Like `extract_pages`, but only for the 1-based page numbers `keep` accepts.
+pub fn extract_pages_filtered(
+    pdf_source: PdfSource,
+    keep: impl Fn(u32) -> bool,
+) -> Result<Vec<Page>> {
+    let mut pages = extract_raw_pages(pdf_source, keep)?;
+    for page in &mut pages {
+        page.content = join_wrapped_lines(&page.content);
+    }
+    Ok(pages)
+}
+
+/// Page text exactly as pdf_oxide's `extract_text` returns it: one line per
+/// printed line, paragraphs and headings separated by blank lines, running
+/// headers and page numbers dropped. Pages it cannot extract are skipped.
+///
+/// Pages are extracted one at a time on purpose: pdf_oxide gave different
+/// text for some pages when they were extracted in parallel, and barely ran
+/// faster (see `eval speed`).
+pub fn extract_raw_pages(pdf_source: PdfSource, keep: impl Fn(u32) -> bool) -> Result<Vec<Page>> {
+    let doc = match pdf_source {
+        PdfSource::Path(path) => PdfDocument::open(path),
+        PdfSource::Bytes(bytes) => PdfDocument::from_bytes(bytes),
+    }
+    .map_err(|e| anyhow!("cannot open PDF: {e}"))?;
+    let page_count = doc.page_count().map_err(|e| anyhow!("cannot count pages: {e}"))?;
+    let pages = (1..=page_count as u32)
+        .filter(|&p| keep(p))
+        .filter_map(|p| {
+            let text = doc.extract_text((p - 1) as usize).ok()?;
+            Some(Page { content: text, page_num: p as u16 })
+        })
+        .collect();
+    Ok(pages)
+}
+
+/// Extractors end every printed line with `\n`. text-splitter ranks line
+/// breaks above sentence boundaries, so left as-is, chunks get cut at whatever
+/// line happens to fit, usually mid-sentence. Join wrapped lines with a space
+/// and keep only blank lines, which pdf_oxide puts between paragraphs and
+/// headings, as paragraph breaks (`\n\n`), so sentences and paragraphs become
+/// the boundaries the splitter prefers.
+pub fn join_wrapped_lines(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut pending_break = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            pending_break = !out.is_empty();
+            continue;
+        }
+        if pending_break {
+            out.push_str("\n\n");
+            pending_break = false;
+        } else if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(line);
+    }
+    out
+}
+
+/// One page of extracted text. `page_num` is 1-based.
 #[derive(Debug)]
 pub struct Page {
     pub content: String,
     pub page_num: u16,
 }
-pub struct File {
-    pages: Vec<Page>,
-}
 
-#[derive(Deserialize)]
-struct PythonOutput {
-    pages: Vec<PageDTO>,
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-pub fn extract_pdf_file(pdf_path: &str) -> File {
-    let output = std::process::Command::new("python3")
-        .arg("extract_pdf.py")
-        .arg(pdf_path)
-        .output()
-        .expect("Failed to run Python script");
-
-    if !output.status.success() {
-        let err = String::from_utf8_lossy(&output.stderr);
-        panic!("Python error: {}", err);
-    }
-
-    let stdout = String::from_utf8(output.stdout).expect("Invalid UTF-8 from Python");
-
-    println!("{:?}", stdout);
-
-    let parsed: PythonOutput = serde_json::from_str(&stdout).expect("Failed to parse Python JSON");
-
-    let pages = parsed
-        .pages
-        .into_iter()
-        .map(|p| Page {
-            page_num: p.page,
-            content: p.text,
-        })
-        .collect();
-
-    File { pages }
-}
-
-pub fn extract_text(file: &str) -> File {
-    let page_count = PdfDocument::open(file).unwrap().page_count().unwrap();
-
-    // Calculate optimal chunk size based on available threads
-    let num_threads = rayon::current_num_threads();
-    let chunk_size = (page_count / num_threads).max(1);
-
-    // Process pages in parallel chunks
-    let pages: Vec<Page> = (0..page_count)
-        .collect::<Vec<_>>()
-        .par_chunks(chunk_size)
-        .flat_map(|chunk| {
-            // Open document once per chunk
-            let mut doc = PdfDocument::open(file).unwrap();
-            chunk
-                .iter()
-                .filter_map(|&page_num| {
-                    doc.extract_text(page_num).ok().map(|text| Page {
-                        content: text,
-                        page_num: page_num as u16,
-                    })
-                })
-                .collect::<Vec<Page>>()
-        })
-        .collect();
-
-    File { pages: pages }
-}
-
-impl File {
-    pub fn get_pages(&self) -> &Vec<Page> {
-        &self.pages
+    #[test]
+    fn join_wrapped_lines_keeps_paragraphs_only() {
+        let text = "The quick brown \nfox jumps.\n  \nNew paragraph\nhere.\n";
+        assert_eq!(
+            join_wrapped_lines(text),
+            "The quick brown fox jumps.\n\nNew paragraph here."
+        );
     }
 }

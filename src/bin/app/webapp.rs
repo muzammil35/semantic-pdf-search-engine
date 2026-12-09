@@ -23,6 +23,7 @@ use uuid::Uuid;
 use pdfium_render::prelude::*;
 use vb::chunk;
 use vb::embed;
+use vb::extract;
 use vb::fuzzy;
 use vb::qdrant;
 
@@ -160,7 +161,7 @@ async fn handle_upload(
 }
 
 async fn process_file(filename: &str, pdf_data: Bytes, client: Arc<Qdrant>) -> Result<String> {
-    let chunks = chunk::extract_and_chunk(chunk::PdfSource::Bytes(pdf_data.to_vec()))?;
+    let chunks = chunk::extract_and_chunk(extract::PdfSource::Bytes(pdf_data.to_vec()))?;
     let embedded_chunks = embed::get_embeddings(chunks)?;
     let unique_filename =
         qdrant::store_embeddings(&client, "embedded_pdfs", filename, embedded_chunks).await?;

@@ -1,0 +1,50 @@
+//! Evaluation harness for the extraction and chunking pipeline.
+//!
+//!   cargo run --release --bin eval -- extraction
+//!
+//! Every subcommand prints a summary and writes markdown under `eval/out/`
+//! so the numbers can be checked against the text they came from.
+
+mod corpus;
+mod extraction;
+
+use anyhow::Result;
+use clap::{Parser, Subcommand};
+use std::path::PathBuf;
+
+#[derive(Parser)]
+#[command(about = "Evaluate PDF extraction and chunking on a corpus of textbooks")]
+struct Cli {
+    /// Corpus root: one subfolder per subject, PDFs inside.
+    #[arg(long, default_value = "eval/corpus", global = true)]
+    corpus: PathBuf,
+    /// Where reports and samples are written.
+    #[arg(long, default_value = "eval/out", global = true)]
+    out: PathBuf,
+    /// Only books whose path contains this text (e.g. a subject).
+    #[arg(long, global = true)]
+    only: Option<String>,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Compare the pipeline's extraction (pdf_oxide) with alternatives,
+    /// before and after `join_wrapped_lines`, on sampled pages of every book.
+    Extraction(extraction::Args),
+    /// Time full-book extraction with each extractor.
+    Speed(extraction::SpeedArgs),
+}
+
+fn main() -> Result<()> {
+    let cli = Cli::parse();
+    let books = corpus::find_books(&cli.corpus, cli.only.as_deref())?;
+    if books.is_empty() {
+        anyhow::bail!("no PDFs found under {}", cli.corpus.display());
+    }
+    match cli.command {
+        Command::Extraction(args) => extraction::run(&books, &cli.out, &args),
+        Command::Speed(args) => extraction::speed(&books, &args),
+    }
+}

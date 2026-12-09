@@ -9,6 +9,7 @@ use std::io::{self, BufRead, Write};
 use tower_http::services::ServeDir;
 use vb::chunk;
 use vb::embed;
+use vb::extract;
 use vb::qdrant;
 
 #[derive(Parser, Debug)]
@@ -138,7 +139,7 @@ fn print_help() {
 
 async fn process_file(file_path: &str) -> Result<(), Box<dyn std::error::Error>> {
     println!("Processing file: {}", file_path);
-    let chunks = chunk::extract_and_chunk(chunk::PdfSource::Path(file_path.to_string()))?;
+    let chunks = chunk::extract_and_chunk(extract::PdfSource::Path(file_path.to_string()))?;
     let embedded_chunks = embed::get_embeddings(chunks)?;
     let client = qdrant::setup_qdrant().await?;
     let response = qdrant::store_embeddings(&client, "repl", file_path, embedded_chunks).await?;

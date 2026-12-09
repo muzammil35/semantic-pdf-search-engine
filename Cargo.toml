@@ -11,13 +11,10 @@ clap = { version = "4.5.53", features = ["derive", "cargo"] }
 fastembed = "5"
 hf-hub = { version = "0.4.3", features = ["tokio"] }
 qdrant-client = "1.16.0"
-pdf-extract = "0.10.0"
-rayon = "1.10"
 uuid = { version = "1", features = ["v4"] }
 unidecode = "0.3.0"
 unicode-segmentation = "1.10"
-lopdf = "0.38.0"
-pdf_oxide = "0.1"
+pdf_oxide = "0.3.78"
 eframe = "0.33.2"
 egui= "0.33.2"
 dirs = "5"
