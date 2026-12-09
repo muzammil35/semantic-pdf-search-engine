@@ -2,6 +2,7 @@
 //!
 //!   cargo run --release --bin eval -- extraction
 //!   cargo run --release --bin eval -- chunking
+//!   cargo run --release --bin eval -- retrieval   (needs Qdrant running)
 //!
 //! Every subcommand prints a summary and writes markdown under `eval/out/`
 //! so the numbers can be checked against the text they came from.
@@ -9,6 +10,7 @@
 mod chunking;
 mod corpus;
 mod extraction;
+mod retrieval;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
@@ -43,6 +45,9 @@ enum Command {
     /// Write a sample of prose paragraphs per book, for writing retrieval
     /// questions.
     Passages(chunking::PassagesArgs),
+    /// Run the questions in eval/queries.json through embedding and Qdrant
+    /// search for each chunking strategy (needs Qdrant running).
+    Retrieval(retrieval::Args),
 }
 
 fn main() -> Result<()> {
@@ -56,5 +61,6 @@ fn main() -> Result<()> {
         Command::Speed(args) => extraction::speed(&books, &args),
         Command::Chunking(args) => chunking::run(&books, &cli.out, &args),
         Command::Passages(args) => chunking::passages(&books, &cli.out, &args),
+        Command::Retrieval(args) => retrieval::run(&books, &cli.out, &args),
     }
 }

@@ -29,12 +29,12 @@ use vb::chunk::Chunk;
 use vb::extract::{Page, PdfSource, extract_pages_filtered};
 
 /// A chunker under test.
-struct Strategy {
-    name: &'static str,
-    run: fn(&[Page]) -> Vec<Chunk>,
+pub struct Strategy {
+    pub name: &'static str,
+    pub run: fn(&[Page]) -> Vec<Chunk>,
 }
 
-fn strategies() -> Vec<Strategy> {
+pub fn strategies() -> Vec<Strategy> {
     vec![Strategy {
         name: "fixed-500",
         run: vb::chunk::chunk_pages,
@@ -64,9 +64,9 @@ pub struct Args {
 }
 
 pub struct BookPages {
-    label: String,
-    file_stem: String,
-    pages: Vec<Page>,
+    pub label: String,
+    pub file_stem: String,
+    pub pages: Vec<Page>,
 }
 
 /// Extracts the sampled blocks of pages of every book.
