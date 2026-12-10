@@ -35,23 +35,32 @@ pub struct Chunk {
 }
 
 /// Extracts a PDF and chunks it the way the app indexes documents:
-/// parent-child, cross-page (`strategies::parent_child`). Search matches the
-/// small chunks and returns their parents; see `qdrant::search`.
+/// fixed 500-character chunks (`strategies::fixed`), unless the
+/// `VB_CHUNKING` environment variable is `parent-child-xpage`
+/// (`strategies::parent_child`, cross-page), where search matches the small
+/// chunks and returns their parents; see `qdrant::search`.
 pub fn extract_and_chunk(pdf_source: PdfSource) -> Result<Vec<Chunk>> {
-    let chunks = crate::strategies::parent_child(&extract_pages(pdf_source)?, true);
-    // A result whose segment could not be found on its page is still
-    // returned by search, just not highlighted.
+    let pages = extract_pages(pdf_source)?;
+    let chunks = match std::env::var("VB_CHUNKING").as_deref() {
+        Ok("fixed-500") | Err(_) => crate::strategies::fixed(&pages, false),
+        Ok("parent-child-xpage") => crate::strategies::parent_child(&pages, true),
+        Ok(other) => {
+            anyhow::bail!("unknown VB_CHUNKING {other:?}: use fixed-500 or parent-child-xpage")
+        }
+    };
+    // What search returns: each parent once, or the chunks themselves. A
+    // result whose segment could not be found on its page is still
+    // returned, just not highlighted.
     let mut seen = std::collections::HashSet::new();
     let (mut located, mut total) = (0, 0);
-    for parent in chunks.iter().filter_map(|c| c.parent.as_ref()) {
-        if seen.insert(parent.id) {
-            total += parent.segments.len();
-            located += parent
-                .segments
-                .iter()
-                .filter(|s| !s.rects.is_empty())
-                .count();
-        }
+    for c in &chunks {
+        let segments = match &c.parent {
+            Some(p) if !seen.insert(p.id) => continue,
+            Some(p) => &p.segments,
+            None => &c.segments,
+        };
+        total += segments.len();
+        located += segments.iter().filter(|s| !s.rects.is_empty()).count();
     }
     println!(
         "Located {located} of {total} result segments on their pages ({:.1}%)",

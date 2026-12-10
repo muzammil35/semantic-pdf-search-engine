@@ -480,3 +480,80 @@ mod tests {
         assert!((sign_test(8, 2) - 112.0 / 1024.0).abs() < 1e-12);
     }
 }
+
+#[derive(ClapArgs)]
+pub struct AskArgs {
+    /// Questions to ask each selected book.
+    #[arg(required = true)]
+    questions: Vec<String>,
+    /// Results per question.
+    #[arg(long, default_value_t = 5)]
+    k: usize,
+    /// Characters of each result's text to print.
+    #[arg(long, default_value_t = 600)]
+    chars: usize,
+    /// Qdrant gRPC URL.
+    #[arg(long, default_value = "http://localhost:6334")]
+    qdrant: String,
+}
+
+/// Indexes whole books exactly as the app does (`chunk::extract_and_chunk`,
+/// then embedding and storing in a temporary collection), and prints what
+/// the app's search returns for each question: pages and text.
+pub fn ask(books: &[Book], args: &AskArgs) -> Result<()> {
+    const ASK_COLLECTION: &str = "vb_eval_ask";
+    let runtime = tokio::runtime::Runtime::new()?;
+    let client = Qdrant::from_url(&args.qdrant)
+        .build()
+        .map_err(|e| anyhow!("cannot create Qdrant client for {}: {e}", args.qdrant))?;
+    runtime.block_on(client.health_check()).map_err(|e| {
+        anyhow!(
+            "Qdrant is not reachable at {} (is it running?): {e}",
+            args.qdrant
+        )
+    })?;
+    let _ = runtime.block_on(client.delete_collection(ASK_COLLECTION));
+    runtime.block_on(vb::qdrant::init_collection(&client, ASK_COLLECTION))?;
+
+    for book in books {
+        eprintln!("indexing {} …", book.label());
+        let chunks = vb::chunk::extract_and_chunk(vb::extract::PdfSource::Path(
+            book.path.to_string_lossy().to_string(),
+        ))?;
+        let embeddings = vb::embed::get_embeddings(chunks)?;
+        let file = runtime.block_on(vb::qdrant::store_embeddings(
+            &client,
+            ASK_COLLECTION,
+            &book.label(),
+            embeddings,
+        ))?;
+        for question in &args.questions {
+            println!("\n## {} — \"{question}\"\n", book.label());
+            let hits = runtime.block_on(vb::qdrant::search(
+                &client,
+                ASK_COLLECTION,
+                &file,
+                question,
+                args.k,
+            ))?;
+            for (i, hit) in hits.iter().enumerate() {
+                let pages: Vec<String> = hit.segments.iter().map(|s| s.page.to_string()).collect();
+                let text: String = hit.text.chars().take(args.chars).collect();
+                let more = if hit.text.chars().count() > args.chars {
+                    "…"
+                } else {
+                    ""
+                };
+                println!(
+                    "{}. p.{} ({} chars)\n   {}{more}\n",
+                    i + 1,
+                    pages.join("+"),
+                    hit.text.chars().count(),
+                    text.replace('\n', " ")
+                );
+            }
+        }
+    }
+    let _ = runtime.block_on(client.delete_collection(ASK_COLLECTION));
+    Ok(())
+}

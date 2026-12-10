@@ -1,6 +1,7 @@
 use anyhow::{Result, anyhow};
 use pdf_oxide::PdfDocument;
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 
 pub enum PdfSource {
     Path(String),
@@ -60,18 +61,111 @@ pub fn extract_pages_filtered(
     keep: impl Fn(u32) -> bool,
 ) -> Result<Vec<Page>> {
     let doc = open(pdf_source)?;
-    Ok(page_numbers(&doc, keep)?
-        .filter_map(|p| {
-            let i = (p - 1) as usize;
-            let content = join_wrapped_lines(&doc.extract_text(i).ok()?);
-            let spans = doc.extract_spans(i).unwrap_or_default();
-            Some(Page {
-                content,
+    let raw: Vec<(u32, String)> = page_numbers(&doc, keep)?
+        .filter_map(|p| Some((p, doc.extract_text((p - 1) as usize).ok()?)))
+        .collect();
+    let running = running_lines(raw.iter().map(|(_, t)| t.as_str()));
+    Ok(raw
+        .into_iter()
+        .map(|(p, text)| {
+            let spans = doc.extract_spans((p - 1) as usize).unwrap_or_default();
+            Page {
+                content: join_wrapped_lines(&strip_running_lines(&text, &running)),
                 page_num: p as u16,
                 span_words: span_words(&spans),
-            })
+            }
         })
         .collect())
+}
+
+// ---------- running headers and footers ----------
+//
+// pdf_oxide drops headers and footers that the PDF marks as such, but many
+// PDFs do not mark them ("280 Part IV: Systems Galore! Animal Structure and
+// Function" on every other page). Left in, they end up in chunks, and they
+// sit in the middle of any paragraph that runs over a page break. So lines
+// at the top or bottom of a page that repeat across pages, once numbers are
+// ignored, are removed before chunking.
+
+/// Lines looked at, at each end of a page.
+const EDGE_LINES: usize = 2;
+
+/// A line with its digits removed, lowercased, spaces collapsed: the same
+/// for every page a running header or footer is on.
+fn running_key(line: &str) -> String {
+    line.chars()
+        .filter(|c| !c.is_ascii_digit())
+        .flat_map(char::to_lowercase)
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The first and last `EDGE_LINES` non-empty lines of a page's raw text.
+fn edge_lines(text: &str) -> Vec<&str> {
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let n = lines.len();
+    let mut out: Vec<&str> = lines.iter().take(EDGE_LINES).copied().collect();
+    out.extend(
+        lines
+            .iter()
+            .skip(n.saturating_sub(EDGE_LINES).max(EDGE_LINES))
+            .copied(),
+    );
+    out
+}
+
+/// Keys of the running headers and footers of a set of pages: an edge line
+/// (under 150 chars; its key at least 3 words and 15 chars) whose key is on 3 or more
+/// pages, and either carries a number somewhere (a page number) or is on at
+/// least a tenth of the pages.
+fn running_lines<'a>(pages: impl Iterator<Item = &'a str>) -> HashSet<String> {
+    let mut pages_with: HashMap<String, (usize, bool)> = HashMap::new();
+    let mut page_count = 0;
+    for text in pages {
+        page_count += 1;
+        let mut seen = HashSet::new();
+        for line in edge_lines(text) {
+            let key = running_key(line);
+            // Long enough not to be a numbered label ("Problem 12").
+            if line.len() >= 150 || key.len() < 15 || key.split(' ').count() < 3 {
+                continue;
+            }
+            let has_number = line.chars().any(|c| c.is_ascii_digit());
+            if seen.insert(key.clone()) {
+                let e = pages_with.entry(key).or_insert((0, false));
+                e.0 += 1;
+                e.1 |= has_number;
+            } else if has_number {
+                pages_with.get_mut(&key).unwrap().1 = true;
+            }
+        }
+    }
+    pages_with
+        .into_iter()
+        .filter(|(_, (n, numbered))| *n >= 3 && (*numbered || *n * 10 >= page_count))
+        .map(|(k, _)| k)
+        .collect()
+}
+
+/// `text` without its edge lines that are running headers or footers.
+fn strip_running_lines(text: &str, running: &HashSet<String>) -> String {
+    let edges: Vec<&str> = edge_lines(text)
+        .into_iter()
+        .filter(|l| running.contains(&running_key(l)))
+        .collect();
+    if edges.is_empty() {
+        return text.to_string();
+    }
+    text.lines()
+        .filter(|l| !edges.contains(&l.trim()))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Page text exactly as pdf_oxide's `extract_text` returns it: one line per
@@ -378,6 +472,36 @@ mod tests {
                 ),
             })
             .collect()
+    }
+
+    #[test]
+    fn running_headers_are_removed_but_body_text_is_not() {
+        let topics = [
+            "neurons",
+            "the retina",
+            "hearing",
+            "taste buds",
+            "smell",
+            "touch",
+        ];
+        let pages: Vec<String> = topics
+            .iter()
+            .enumerate()
+            .map(|(i, topic)| {
+                let n = 280 + i;
+                let header = if n % 2 == 0 {
+                    format!("{n} Part IV: Systems Galore! Animal Structure")
+                } else {
+                    format!("Chapter 18: The Nervous System {n}")
+                };
+                format!("{header}\nThis page is about {topic}.\nProblem {i}\n")
+            })
+            .collect();
+        let running = running_lines(pages.iter().map(String::as_str));
+        assert_eq!(running.len(), 2);
+        let stripped = strip_running_lines(&pages[1], &running);
+        // The header goes; the body and the short numbered label stay.
+        assert_eq!(stripped, "This page is about the retina.\nProblem 1");
     }
 
     #[test]

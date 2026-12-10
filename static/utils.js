@@ -203,7 +203,7 @@ export async function getBackendResults(query, documentId, signal) {
 }
 
 // ── Poll Backend ────────────────────────────────────────────────────────────
-export async function waitUntilReady(docId, intervalMs = 500, timeoutMs = 60000) {
+export async function waitUntilReady(docId, intervalMs = 500, timeoutMs = 15 * 60 * 1000) {
     const start = Date.now();
 
     while (Date.now() - start < timeoutMs) {

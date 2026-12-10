@@ -704,3 +704,216 @@ impl Rng {
         (self.next() % n.max(1) as u64) as usize
     }
 }
+
+#[derive(ClapArgs)]
+pub struct TimingArgs {
+    /// Strategies to time (default: fixed-500, parent-child-xpage, semantic, semantic-xpage).
+    #[arg(long, value_delimiter = ',')]
+    strategies: Vec<String>,
+}
+
+/// What an upload costs per strategy, on whole books: extraction once,
+/// then for each strategy the chunking time (for semantic, this includes
+/// embedding every sentence window) and the time to embed the chunks that
+/// go into Qdrant. Also counts parents that are only a heading (short, no
+/// closing punctuation).
+pub fn timing(books: &[Book], args: &TimingArgs) -> Result<()> {
+    use std::time::Instant;
+    let names: Vec<String> = if args.strategies.is_empty() {
+        [
+            "fixed-500",
+            "parent-child-xpage",
+            "semantic",
+            "semantic-xpage",
+        ]
+        .map(String::from)
+        .to_vec()
+    } else {
+        args.strategies.clone()
+    };
+    let all = strategies();
+    println!(
+        "| book | pages | extract | strategy | chunk | embed | total | vectors | heading-only parents |"
+    );
+    println!("|---|---|---|---|---|---|---|---|---|");
+    for book in books {
+        let t = Instant::now();
+        let pages =
+            vb::extract::extract_pages(PdfSource::Path(book.path.to_string_lossy().to_string()))?;
+        let extract = t.elapsed().as_secs_f64();
+        for name in &names {
+            let Some(strategy) = all.iter().find(|s| s.name == name) else {
+                anyhow::bail!("no such strategy: {name}");
+            };
+            let t = Instant::now();
+            let chunks = (strategy.run)(&pages)?;
+            let chunk = t.elapsed().as_secs_f64();
+            let heading_only = {
+                let mut seen = std::collections::HashSet::new();
+                chunks
+                    .iter()
+                    .filter_map(|c| c.parent.as_ref())
+                    .filter(|p| seen.insert(p.id))
+                    .filter(|p| p.content.len() <= 100 && ends_mid(&p.content))
+                    .count()
+            };
+            let vectors = chunks.len();
+            let t = Instant::now();
+            vb::embed::get_embeddings(chunks)?;
+            let embed = t.elapsed().as_secs_f64();
+            println!(
+                "| {} | {} | {extract:.1}s | {name} | {chunk:.1}s | {embed:.1}s | {:.1}s | {vectors} | {} |",
+                book.label(),
+                pages.len(),
+                extract + chunk + embed,
+                if name.starts_with("parent-child") {
+                    heading_only.to_string()
+                } else {
+                    "–".into()
+                }
+            );
+        }
+    }
+    Ok(())
+}
+
+#[derive(ClapArgs)]
+pub struct EmbedBenchArgs {
+    /// Variants to run, by number (0 = the current setup, always run as
+    /// the reference). Default: all.
+    #[arg(long, value_delimiter = ',')]
+    variants: Vec<usize>,
+}
+
+/// How fast the chunks of a book (fixed-500, whole book) embed under
+/// different settings, and whether the vectors stay the same: the current
+/// setup (int8 model, CPU, batches of 32 in page order) is the reference,
+/// and every other variant is compared with it by cosine similarity per
+/// chunk.
+pub fn embed_bench(books: &[Book], args: &EmbedBenchArgs) -> Result<()> {
+    use std::time::Instant;
+    let book = books
+        .first()
+        .ok_or_else(|| anyhow::anyhow!("no book selected"))?;
+    let pages =
+        vb::extract::extract_pages(PdfSource::Path(book.path.to_string_lossy().to_string()))?;
+    let texts: Vec<String> = vb::strategies::fixed(&pages, false)
+        .into_iter()
+        .map(|c| c.content)
+        .collect();
+    println!("{}: {} chunks\n", book.label(), texts.len());
+
+    // Indices sorted by length, so each batch pads to a similar length.
+    let mut by_len: Vec<usize> = (0..texts.len()).collect();
+    by_len.sort_by_key(|&i| texts[i].len());
+
+    let variants: [(&str, &str, bool, usize, bool); 7] = [
+        (
+            "int8, CPU, batch 32, page order (current)",
+            "model_qint8_arm64.onnx",
+            false,
+            32,
+            false,
+        ),
+        (
+            "int8, CPU, batch 32, sorted by length",
+            "model_qint8_arm64.onnx",
+            false,
+            32,
+            true,
+        ),
+        (
+            "int8, CPU, batch 128, sorted",
+            "model_qint8_arm64.onnx",
+            false,
+            128,
+            true,
+        ),
+        (
+            "int8, CPU, batch 256, sorted",
+            "model_qint8_arm64.onnx",
+            false,
+            256,
+            true,
+        ),
+        (
+            "int8, CoreML, batch 128, sorted",
+            "model_qint8_arm64.onnx",
+            true,
+            128,
+            true,
+        ),
+        (
+            "fp32, CPU, batch 128, sorted",
+            "model.onnx",
+            false,
+            128,
+            true,
+        ),
+        (
+            "fp32, CoreML, batch 128, sorted",
+            "model.onnx",
+            true,
+            128,
+            true,
+        ),
+    ];
+    println!("| variant | seconds | chunks/s | speed-up | min cosine to current | mean cosine |");
+    println!("|---|---|---|---|---|---|");
+    let mut reference: Option<(f64, Vec<Vec<f32>>)> = None;
+    for (v, (name, onnx, coreml, batch, sorted)) in variants.into_iter().enumerate() {
+        if v > 0 && !args.variants.is_empty() && !args.variants.contains(&v) {
+            continue;
+        }
+        eprintln!("variant {v}: {name}");
+        let mut model = match vb::embed::load_model(onnx, coreml) {
+            Ok(m) => m,
+            Err(e) => {
+                println!("| {name} | failed to load: {e} | | | | |");
+                continue;
+            }
+        };
+        model.embed(&texts[..8.min(texts.len())], Some(8))?; // warm-up
+        let order: Vec<usize> = if sorted {
+            by_len.clone()
+        } else {
+            (0..texts.len()).collect()
+        };
+        let ordered: Vec<&str> = order.iter().map(|&i| texts[i].as_str()).collect();
+        let t = Instant::now();
+        let out = model.embed(&ordered, Some(batch))?;
+        let secs = t.elapsed().as_secs_f64();
+        let mut vectors = vec![Vec::new(); texts.len()];
+        for (k, v) in order.into_iter().zip(out) {
+            vectors[k] = v;
+        }
+        let (speedup, min_cos, mean_cos) = match &reference {
+            None => (1.0, 1.0, 1.0),
+            Some((base_secs, base)) => {
+                let cos: Vec<f32> = base
+                    .iter()
+                    .zip(&vectors)
+                    .map(|(a, b)| cosine(a, b))
+                    .collect();
+                let min = cos.iter().copied().fold(f32::MAX, f32::min);
+                let mean = cos.iter().sum::<f32>() / cos.len() as f32;
+                (base_secs / secs, min, mean)
+            }
+        };
+        println!(
+            "| {name} | {secs:.1} | {:.0} | {speedup:.1}× | {min_cos:.4} | {mean_cos:.4} |",
+            texts.len() as f64 / secs
+        );
+        if reference.is_none() {
+            reference = Some((secs, vectors));
+        }
+    }
+    Ok(())
+}
+
+fn cosine(a: &[f32], b: &[f32]) -> f32 {
+    let dot: f32 = a.iter().zip(b).map(|(x, y)| x * y).sum();
+    let na: f32 = a.iter().map(|x| x * x).sum::<f32>().sqrt();
+    let nb: f32 = b.iter().map(|x| x * x).sum::<f32>().sqrt();
+    dot / (na * nb).max(f32::MIN_POSITIVE)
+}

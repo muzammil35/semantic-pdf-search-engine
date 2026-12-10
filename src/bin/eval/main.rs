@@ -3,6 +3,7 @@
 //!   cargo run --release --bin eval -- extraction
 //!   cargo run --release --bin eval -- chunking
 //!   cargo run --release --bin eval -- retrieval   (needs Qdrant running)
+//!   cargo run --release --bin eval -- --only biology/bd ask "how do we see"
 //!
 //! Every subcommand prints a summary and writes markdown under `eval/out/`
 //! so the numbers can be checked against the text they came from.
@@ -48,6 +49,15 @@ enum Command {
     /// Run the questions in eval/queries.json through embedding and Qdrant
     /// search for each chunking strategy (needs Qdrant running).
     Retrieval(retrieval::Args),
+    /// Ask questions of whole books, indexed as the app does, and print
+    /// the results' pages and text (needs Qdrant running).
+    Ask(retrieval::AskArgs),
+    /// Time an upload per chunking strategy on whole books: extraction,
+    /// chunking and embedding.
+    Timing(chunking::TimingArgs),
+    /// Benchmark embedding settings (batching, sorting, Core ML) on one
+    /// book's chunks, and check the vectors stay the same.
+    EmbedBench(chunking::EmbedBenchArgs),
 }
 
 fn main() -> Result<()> {
@@ -62,5 +72,8 @@ fn main() -> Result<()> {
         Command::Chunking(args) => chunking::run(&books, &cli.out, &args),
         Command::Passages(args) => chunking::passages(&books, &cli.out, &args),
         Command::Retrieval(args) => retrieval::run(&books, &cli.out, &args),
+        Command::Ask(args) => retrieval::ask(&books, &args),
+        Command::Timing(args) => chunking::timing(&books, &args),
+        Command::EmbedBench(args) => chunking::embed_bench(&books, &args),
     }
 }
