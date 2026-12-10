@@ -6,11 +6,11 @@ How each strategy in `src/strategies.rs` turns a book's pages into chunks. The n
 
 - **Input.** Each page's text after extraction. Wrapped lines are already joined, and a blank line (`\n\n`) marks a paragraph or heading break.
 - **Page-local or cross-page.** Page-local strategies chunk each page on its own, so a chunk never crosses a page break. The `-xpage` versions join consecutive pages first, so a paragraph that runs onto the next page can stay in one chunk. Pages are joined with a paragraph break if the first page ends a sentence, and with a space if it stops mid-sentence. A chunk that crosses a page records one segment per page, so it can be highlighted on both.
-- **Filter.** Every chunk goes through `is_valid_chunk`, which drops fragments that are too short, mostly symbols, or look like code.
+- **No filter.** Every chunk is kept, including code, equations and short fragments. A filter that dropped short, symbol-heavy or code-like chunks was removed: it cost about 2.7% of the text, including real paragraphs, lemmas and command examples, and made no difference to retrieval.
 
 ## fixed-500
 
-The current chunker. text-splitter fills each chunk up to `FIXED_MAX` (500) characters. When it has to cut, it cuts at the biggest boundary that fits: a paragraph break, then a sentence end, then a word.
+The chunker the app used before parent-child, kept as the baseline. text-splitter fills each chunk up to `FIXED_MAX` (500) characters. When it has to cut, it cuts at the biggest boundary that fits: a paragraph break, then a sentence end, then a word.
 
 It's simple and fast. It ignores meaning, though: two topics end up in one chunk whenever they happen to fit in 500 characters, and a long paragraph gets cut wherever the limit falls.
 

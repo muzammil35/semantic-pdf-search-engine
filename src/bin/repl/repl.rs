@@ -159,19 +159,15 @@ async fn run_search_repl(file_name: &str, query: String) -> Result<(), Box<dyn s
     }
 
     let client = Qdrant::from_url("http://localhost:6334").build()?;
-    let resp = qdrant::run_query(&client, "repl", file_name, query).await?;
+    let hits = qdrant::search(&client, "repl", file_name, query, 5).await?;
 
     println!("\nSearch Results:");
     println!("===============");
-    for point in resp.result {
-        if let Some(text_value) = point.payload.get("text") {
-            let page = point.payload.get("page").unwrap();
-            if let Some(text) = text_value.as_str() {
-                println!("-----");
-                println!("{:?}", page);
-                println!("{}", text);
-            }
-        }
+    for hit in hits {
+        let pages: Vec<String> = hit.segments.iter().map(|s| s.page.to_string()).collect();
+        println!("-----");
+        println!("page {}", pages.join("+"));
+        println!("{}", hit.text);
     }
 
     Ok(())
@@ -188,34 +184,14 @@ async fn run_search_api(
     }
 
     let client = Qdrant::from_url("http://localhost:6334").build()?;
-    let resp = qdrant::run_query(&client, "repl", file_name, &query).await?;
-
-    let mut results = Vec::new();
-
-    for point in resp.result {
-        if let Some(text_value) = point.payload.get("text") {
-            if let Some(page_value) = point.payload.get("page") {
-                if let Some(text) = text_value.as_str() {
-                    // Extract page number - handle different number types
-                    use qdrant_client::qdrant::value::Kind;
-
-                    let page = match &page_value.kind {
-                        Some(Kind::DoubleValue(d)) => *d as i64,
-                        Some(Kind::IntegerValue(i)) => *i,
-                        Some(Kind::StringValue(s)) => s.parse::<i64>().unwrap_or(1),
-                        _ => 1,
-                    };
-
-                    results.push(SearchResult {
-                        page,
-                        text: text.to_string(),
-                    });
-                }
-            }
-        }
-    }
-
-    Ok(results)
+    let hits = qdrant::search(&client, "repl", file_name, query, 5).await?;
+    Ok(hits
+        .into_iter()
+        .map(|hit| SearchResult {
+            page: hit.segments.first().map_or(1, |s| s.page as i64),
+            text: hit.text,
+        })
+        .collect())
 }
 
 // Handler for /api/search endpoint

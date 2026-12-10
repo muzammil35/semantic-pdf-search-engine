@@ -3,7 +3,7 @@
 //!
 //! 1. Chunk stats on real pages (blocks of consecutive pages per book):
 //!    sizes, how many chunks start or end mid-sentence, how much of the text
-//!    survives `is_valid_chunk`, how many chunks cross a page break.
+//!    ends up in chunks, how many chunks cross a page break.
 //!
 //! 2. Stitched-passage test, where the right answer is known. Passages of a
 //!    few sentences are cut from different books, or from far-apart pages of
@@ -289,7 +289,7 @@ pub fn run(books: &[Book], out: &Path, args: &Args) -> Result<()> {
          Stitched: {} documents of {} passages per seam mode (seed {}), from {} candidate passages.\n\n\
          - **starts / ends mid-sentence**: chunk starts with a lowercase letter or `,;:)`, or ends without `.?!:` \
            (ignoring closing quotes and brackets). Headings that end a chunk count as \"ends mid\".\n\
-         - **text kept**: non-space chars in chunks ÷ on the pages. Below 100% is text `is_valid_chunk` dropped; \
+         - **text kept**: non-space chars in chunks ÷ on the pages. Below 100% is text no chunk holds; \
            above means chunks overlap.\n\
          - **purity**: share of a chunk's chars from the passage it has most of (char-weighted mean). \
            **pure**: chunks ≥95% from one passage.\n\
@@ -586,6 +586,7 @@ fn chunk_docs(strategy: &Strategy, docs: &[StitchedDoc]) -> Result<Vec<Vec<Chunk
         .map(|(i, d)| Page {
             content: d.text.clone(),
             page_num: (2 * i + 1) as u16,
+            ..Default::default()
         })
         .collect();
     let mut per_doc: Vec<Vec<Chunk>> = vec![Vec::new(); docs.len()];

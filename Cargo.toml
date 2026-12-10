@@ -9,28 +9,18 @@ edition = "2024"
 anyhow = "1.0.100"
 clap = { version = "4.5.53", features = ["derive", "cargo"] }
 fastembed = "5"
-hf-hub = { version = "0.4.3", features = ["tokio"] }
 qdrant-client = "1.16.0"
 uuid = { version = "1", features = ["v4"] }
-unidecode = "0.3.0"
 unicode-segmentation = "1.10"
 pdf_oxide = "0.3.78"
-eframe = "0.33.2"
-egui= "0.33.2"
-dirs = "5"
 once_cell = "1.21.3"
 ort = {version = "=2.0.0-rc.10", features = ["coreml"]}
-text-splitter = { version = "0.29.3", features = ["tiktoken-rs"] }
+text-splitter = "0.29.3"
 axum = { version = "0.7", features = ["multipart"] }
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-bincode = "1.3"
 pdfium-render = { version = "0.8", features = ["sync", "bindings"] }
-image = "0.25"
-tiktoken-rs = "0.9.1"
-regex = "1.12.2"
-oxidize-pdf = "1.6.11"
 tower-http = { version = "0.5", features = ["fs"] }
 
 

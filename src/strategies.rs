@@ -7,8 +7,8 @@
 //! `to_chunk` turns a range back into a chunk, with one segment per page it
 //! touches.
 
-use crate::chunk::{Chunk, ParentChunk, Segment, is_valid_chunk};
-use crate::extract::Page;
+use crate::chunk::{Chunk, ParentChunk, Segment};
+use crate::extract::{Page, Place, locate};
 use anyhow::Result;
 use std::sync::Arc;
 use text_splitter::TextSplitter;
@@ -41,7 +41,7 @@ pub const PARENT_MAX: usize = 1500;
 /// ...and each parent is cut into children of at most this size.
 pub const CHILD_MAX: usize = 300;
 
-/// The current chunker: fixed 500-char chunks.
+/// Fixed 500-char chunks: the app's chunker before parent-child, the baseline.
 pub fn fixed(pages: &[Page], cross_page: bool) -> Vec<Chunk> {
     fixed_size(pages, cross_page, FIXED_MAX)
 }
@@ -161,23 +161,23 @@ pub fn parent_child(pages: &[Page], cross_page: bool) -> Vec<Chunk> {
 // ---------- streams ----------
 
 /// Text a strategy splits: one page, or consecutive pages joined.
-struct Stream {
+struct Stream<'a> {
     text: String,
-    /// Where each page's text sits in `text`: start, end, page number.
-    pages: Vec<(usize, usize, u16)>,
+    /// Where each page's text sits in `text`: start, end, the page.
+    pages: Vec<(usize, usize, &'a Page)>,
 }
 
 /// One stream per page, or with `cross_page` one per run of consecutive
 /// page numbers. Pages are joined with a paragraph break when the first
 /// ends a sentence, and with a space when it stops mid-sentence.
-fn streams(pages: &[Page], cross_page: bool) -> Vec<Stream> {
+fn streams(pages: &[Page], cross_page: bool) -> Vec<Stream<'_>> {
     let mut out: Vec<Stream> = Vec::new();
     for page in pages {
         let joins = cross_page
             && out
                 .last()
                 .and_then(|s| s.pages.last())
-                .is_some_and(|&(_, _, n)| n + 1 == page.page_num);
+                .is_some_and(|(_, _, p)| p.page_num + 1 == page.page_num);
         if !joins {
             out.push(Stream {
                 text: String::new(),
@@ -191,7 +191,7 @@ fn streams(pages: &[Page], cross_page: bool) -> Vec<Stream> {
         }
         let start = s.text.len();
         s.text.push_str(&page.content);
-        s.pages.push((start, s.text.len(), page.page_num));
+        s.pages.push((start, s.text.len(), page));
     }
     out
 }
@@ -204,25 +204,40 @@ fn ends_sentence(text: &str) -> bool {
 }
 
 /// The chunk for bytes `a..b` of a stream, with surrounding whitespace
-/// trimmed and one segment per page it covers. `None` if `is_valid_chunk`
-/// rejects it.
+/// trimmed and one segment per page it covers. `None` if only whitespace
+/// is left.
 fn to_chunk(s: &Stream, a: usize, b: usize) -> Option<Chunk> {
     let (a, b) = trim_range(&s.text, a, b);
     let content = &s.text[a..b];
-    if !is_valid_chunk(content) {
+    if content.is_empty() {
         return None;
     }
-    let segments: Vec<Segment> = s
+    let touched: Vec<_> = s
         .pages
         .iter()
         .filter_map(|&(ps, pe, page)| {
             let (x, y) = trim_range(&s.text, a.max(ps), b.min(pe));
-            (x < y).then(|| Segment {
-                page,
+            (x < y).then_some((x, y, page))
+        })
+        .collect();
+    let last = touched.len().saturating_sub(1);
+    let segments: Vec<Segment> = touched
+        .iter()
+        .enumerate()
+        .map(|(i, &(x, y, page))| {
+            // A chunk over a page break ends at the bottom of one page and
+            // starts at the top of the next.
+            let place = match (i == 0, i == last) {
+                (true, true) => Place::Anywhere,
+                (true, false) => Place::Bottom,
+                (false, true) => Place::Top,
+                (false, false) => Place::Anywhere,
+            };
+            Segment {
+                page: page.page_num,
                 text: s.text[x..y].to_string(),
-                start: x - ps,
-                end: y - ps,
-            })
+                rects: locate(&page.span_words, &s.text[x..y], place),
+            }
         })
         .collect();
     Some(Chunk {
@@ -421,6 +436,7 @@ mod tests {
         Page {
             content: text.to_string(),
             page_num: n,
+            ..Default::default()
         }
     }
 
@@ -467,3 +483,4 @@ mod tests {
         );
     }
 }
+

@@ -6,8 +6,9 @@ use qdrant_client::qdrant::SearchResponse;
 use qdrant_client::qdrant::UpsertPointsBuilder;
 use qdrant_client::qdrant::{Condition, CreateCollectionBuilder, Filter, VectorParamsBuilder};
 use qdrant_client::qdrant::{PointStruct, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
+use crate::chunk::Segment;
 use crate::embed;
 
 pub async fn setup_qdrant() -> Result<Qdrant, QdrantError> {
@@ -56,6 +57,11 @@ pub async fn store_embeddings(
             payload.insert("filename".to_string(), Value::from(unique_filename.clone()));
             payload.insert("text".to_string(), Value::from(chunk.content.clone()));
             payload.insert("page".to_string(), Value::from(chunk.page as f32));
+            // The part of the chunk on each page it covers, for highlighting.
+            payload.insert(
+                "segments".to_string(),
+                Value::from(segments_json(&chunk.segments)),
+            );
             // Parent-child: search matches this chunk, a hit returns its parent.
             if let Some(parent) = &chunk.parent {
                 payload.insert(
@@ -65,6 +71,10 @@ pub async fn store_embeddings(
                 payload.insert(
                     "parent_text".to_string(),
                     Value::from(parent.content.clone()),
+                );
+                payload.insert(
+                    "parent_segments".to_string(),
+                    Value::from(segments_json(&parent.segments)),
                 );
             }
             PointStruct::new(uuid::Uuid::new_v4().to_string(), embedding, payload)
@@ -115,6 +125,65 @@ pub async fn run_query_limit(
         .await?;
 
     Ok(search_result)
+}
+
+fn segments_json(segments: &[Segment]) -> String {
+    serde_json::to_string(segments).expect("segments serialize")
+}
+
+/// One search result: the text to show and, per page, the rectangles to
+/// highlight (stored with the chunk at upload, so search reads no PDF).
+#[derive(Debug, Clone)]
+pub struct SearchHit {
+    pub text: String,
+    pub segments: Vec<Segment>,
+}
+
+/// Up to `k` results for `query` in one file. A stored chunk with a parent
+/// (parent-child) is replaced by its parent, and several chunks of the same
+/// parent count as one result, so more chunks than `k` are fetched first.
+pub async fn search(
+    client: &Qdrant,
+    collection_name: &str,
+    filename: &str,
+    query: &str,
+    k: usize,
+) -> Result<Vec<SearchHit>, anyhow::Error> {
+    let resp = run_query_limit(client, collection_name, filename, query, (k * 5) as u64).await?;
+    let mut seen = HashSet::new();
+    let mut hits = Vec::new();
+    for point in resp.result {
+        let field = |key: &str| {
+            point
+                .payload
+                .get(key)
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+        };
+        let segments_of = |key: &str| {
+            field(key).and_then(|json| serde_json::from_str::<Vec<Segment>>(&json).ok())
+        };
+        let hit = match field("parent_id") {
+            Some(id) => {
+                if !seen.insert(id) {
+                    continue;
+                }
+                SearchHit {
+                    text: field("parent_text").unwrap_or_default(),
+                    segments: segments_of("parent_segments").unwrap_or_default(),
+                }
+            }
+            None => SearchHit {
+                text: field("text").unwrap_or_default(),
+                segments: segments_of("segments").unwrap_or_default(),
+            },
+        };
+        hits.push(hit);
+        if hits.len() == k {
+            break;
+        }
+    }
+    Ok(hits)
 }
 
 pub async fn delete_all_collections(client: &Qdrant) -> Result<(), Box<dyn std::error::Error>> {

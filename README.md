@@ -10,11 +10,11 @@ This project enables users to query a PDF using natural language and instantly s
 
 Traditional PDF search relies on keyword matching. This system implements semantic search by:
 
-1. Extracting text from PDF documents  
-2. Generating vector embeddings for document chunks  
-3. Indexing embeddings in a Qdrant vector database  
+1. Extracting text from PDF documents, with each word's position on the page  
+2. Splitting the text into small chunks within larger paragraph chunks (parent-child)  
+3. Embedding the small chunks and indexing them in Qdrant, with each paragraph's highlight rectangles  
 4. Performing similarity search on user queries  
-5. Returning precise bounding boxes for matched text  
+5. Returning the matching paragraphs' rectangles  
 6. Rendering and highlighting results in the browser  
 
 The result is a full-stack retrieval pipeline from document ingestion to interactive visualization.
@@ -26,30 +26,27 @@ The result is a full-stack retrieval pipeline from document ingestion to interac
 ```
 PDF Document
      ↓
-Text Extraction
+Text Extraction (pdf_oxide: text + word positions)
      ↓
-Chunking + Embedding Generation
+Parent-Child Chunking + Highlight Rectangles per Chunk
      ↓
-Qdrant Vector Index
+Embedding Generation
+     ↓
+Qdrant Vector Index (vectors + rectangles as payload)
      ↓
 User Query → Embedding
      ↓
-Vector Similarity Search
-     ↓
-Fuzzy Matching Refinement
-     ↓
-Bounding Box Resolution
+Vector Similarity Search (child hits → their parents)
      ↓
 Frontend Highlighting (pdf.js)
 ```
 
 ### Key Components
 
-- **Text Extraction**: Extracts structured text and positional data 
-- **Embedding Pipeline**: Converts text chunks into vector representations  
-- **Vector Search**: Stores and retrieves embeddings via Qdrant using similarity metrics  
-- **Fuzzy Matching**: Improves recall by matching approximate text spans  
-- **Bounding Box Mapping**: Maps matches to precise PDF coordinates  
+- **Text Extraction**: pdf_oxide gives each page's text with paragraph and heading breaks, and every word's position  
+- **Chunking**: paragraph-sized parents, cut into small children; chunks can run over a page break (see `eval/strategies.md`)  
+- **Highlight Positions**: at upload, each chunk is found among the page's words and its lines are stored as rectangles  
+- **Vector Search**: children are searched in Qdrant; each hit returns its parent and the parent's stored rectangles  
 - **Frontend Rendering**: Displays PDF and overlays dynamic highlight regions using pdf.js  
 
 ---
@@ -57,8 +54,8 @@ Frontend Highlighting (pdf.js)
 ## Features
 
 - Semantic similarity search over PDF documents  
-- Precise text highlighting via bounding box extraction  
-- Fuzzy search to recover approximate or partial matches  
+- Highlighting from rectangles stored at upload, so search reads no PDF  
+- Evaluation harness for extraction, chunking and retrieval (`cargo run --release --bin eval -- --help`)  
 - CLI for document ingestion and querying  
 - Dockerized vector database setup  
 - Interactive browser-based PDF rendering  
@@ -69,7 +66,8 @@ Frontend Highlighting (pdf.js)
 
 ### Backend
 - Rust  
-- pdfium-render  
+- pdf_oxide (text and positions)  
+- fastembed (MiniLM embeddings)  
 - Qdrant (vector database)  
 
 ### Frontend
@@ -87,8 +85,8 @@ Frontend Highlighting (pdf.js)
 
 - Docker  
 - Rust  
-- Pdfium binary in project root  
-  https://github.com/paulocoutinhox/pdfium-lib/releases  
+- Only for the extraction eval (`eval extraction`, which compares against pdfium): a Pdfium binary in the project root,
+  https://github.com/paulocoutinhox/pdfium-lib/releases. The app does not need it.  
 
 ---
 

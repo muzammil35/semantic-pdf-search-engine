@@ -2,7 +2,6 @@
 
 mod errors;
 mod handlers;
-mod pdf;
 mod types;
 
 use std::collections::HashMap;
@@ -23,12 +22,11 @@ use tower_http::services::ServeDir;
 use vb::qdrant;
 
 use handlers::{ready::is_ready, search::search_with_bboxes, upload::handle_upload};
-use types::{AppState, IdReadyMap, IdToBytesMap, IdToFilenameMap};
+use types::{AppState, IdReadyMap, IdToFilenameMap};
 
 #[tokio::main]
 async fn main() {
     let id_map: IdToFilenameMap = Arc::new(RwLock::new(HashMap::new()));
-    let bytes_map: IdToBytesMap = Arc::new(RwLock::new(HashMap::new()));
     let ready_set: IdReadyMap = Arc::new(RwLock::new(HashSet::new()));
 
     let qdrant_client = Qdrant::from_url("http://localhost:6334")
@@ -40,7 +38,6 @@ async fn main() {
 
     let state = AppState {
         id_map,
-        bytes_map,
         qdrant: Arc::new(qdrant_client),
         ready_set,
     };

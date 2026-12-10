@@ -9,8 +9,8 @@
 //! ignored). Reported per strategy, and split by question style:
 //! - reachable: questions whose answer lies inside a single chunk (for
 //!   parent-child, a single parent) at all.
-//!   No search can do better; an answer split across two chunks or dropped
-//!   by `is_valid_chunk` is lost before search starts.
+//!   No search can do better; an answer split across two chunks is lost
+//!   before search starts.
 //! - hit@1, hit@5: answer in the first result, or in any of the top 5
 //! - MRR: mean of 1/rank of the first hit (0 when there is none)
 //! - chars returned: total text in the top 5, so a strategy cannot win just
@@ -21,7 +21,6 @@ use crate::corpus::Book;
 use anyhow::{Context, Result, anyhow};
 use clap::Args as ClapArgs;
 use qdrant_client::Qdrant;
-use qdrant_client::qdrant::value::Kind;
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -285,9 +284,8 @@ pub fn run(books: &[Book], out: &Path, args: &Args) -> Result<()> {
 
 /// Chunks, embeds and stores one book, then asks its questions.
 ///
-/// Parent-child: the small chunks are what gets embedded and searched, and
-/// each hit is replaced by its parent; the top 25 hits are fetched so that
-/// after merging hits from the same parent there are still 5 results.
+/// Search goes through `qdrant::search`, as in the app: for parent-child
+/// the small chunks are searched and each hit is replaced by its parent.
 fn run_book(
     runtime: &tokio::runtime::Runtime,
     client: &Qdrant,
@@ -296,7 +294,6 @@ fn run_book(
     queries: &[&Query],
 ) -> Result<Vec<QueryResult>> {
     let chunks = (strategy.run)(&book.pages)?;
-    let has_parents = chunks.iter().any(|c| c.parent.is_some());
     let unit_texts: Vec<String> = units(chunks.clone())
         .iter()
         .map(|c| norm(&c.content))
@@ -312,50 +309,21 @@ fn run_book(
     let mut out = Vec::new();
     for q in queries {
         let answer = norm(&q.answer);
-        let limit = if has_parents { 25 } else { 5 };
-        let resp = runtime.block_on(vb::qdrant::run_query_limit(
+        let hits = runtime.block_on(vb::qdrant::search(
             client,
             COLLECTION,
             &file,
             &q.question,
-            limit,
+            5,
         ))?;
-        let mut seen = std::collections::HashSet::new();
-        let mut results = Vec::new();
-        for point in resp.result {
-            let field = |k: &str| {
-                point
-                    .payload
-                    .get(k)
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string())
-            };
-            let text = if has_parents {
-                let Some(id) = field("parent_id") else {
-                    continue;
-                };
-                if !seen.insert(id) {
-                    continue;
-                }
-                field("parent_text").unwrap_or_default()
-            } else {
-                field("text").unwrap_or_default()
-            };
-            let page = match point.payload.get("page").and_then(|v| v.kind.clone()) {
-                Some(Kind::DoubleValue(d)) => d as i64,
-                Some(Kind::IntegerValue(i)) => i,
-                _ => 0,
-            };
-            let contains_answer = norm(&text).contains(&answer);
-            results.push(Hit {
-                page,
-                text,
-                contains_answer,
-            });
-            if results.len() == 5 {
-                break;
-            }
-        }
+        let results = hits
+            .into_iter()
+            .map(|h| Hit {
+                page: h.segments.first().map_or(0, |s| s.page as i64),
+                contains_answer: norm(&h.text).contains(&answer),
+                text: h.text,
+            })
+            .collect();
         out.push(QueryResult {
             query: (*q).clone(),
             reachable: unit_texts.iter().any(|c| c.contains(&answer)),
@@ -367,7 +335,7 @@ fn run_book(
 
 const BASELINE: &str = "fixed-500";
 
-/// Per question, against the current chunker: questions a strategy answers
+/// Per question, against fixed-500 (the old chunker): questions a strategy answers
 /// that the baseline misses (won) and the reverse (lost), for hit@5 and
 /// hit@1, with a two-sided sign test on won vs lost. Questions both get
 /// right or both miss say nothing about which is better, so only the

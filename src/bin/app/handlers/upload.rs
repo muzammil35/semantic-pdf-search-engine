@@ -40,10 +40,6 @@ pub async fn handle_upload(
             let mut map = state.id_map.write().await;
             map.insert(id.clone(), "processing".to_string());
         }
-        {
-            let mut map = state.bytes_map.write().await;
-            map.insert(id.clone(), data.to_vec());
-        }
 
         let data_clone = data.to_vec();
         let filename_clone = filename.clone();
