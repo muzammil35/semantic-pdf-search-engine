@@ -1,11 +1,38 @@
 use crate::extract::{Page, PdfSource, extract_pages};
 use anyhow::Result;
-use text_splitter::TextSplitter;
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+
+/// The part of a chunk that lies on one page. A chunk that crosses a page
+/// break has one segment per page; search highlights each on its own page.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Segment {
+    pub page: u16,
+    pub text: String,
+    /// Byte range of `text` in that page's extracted text (after
+    /// `join_wrapped_lines`). Used by the eval, not stored in Qdrant.
+    #[serde(skip)]
+    pub start: usize,
+    #[serde(skip)]
+    pub end: usize,
+}
+
+/// Larger context a child chunk belongs to (parent-child retrieval): the
+/// child is embedded and searched, the parent is what a hit returns.
+#[derive(Debug, Clone)]
+pub struct ParentChunk {
+    pub id: usize,
+    pub content: String,
+    pub segments: Vec<Segment>,
+}
 
 #[derive(Debug, Clone)]
 pub struct Chunk {
     pub content: String,
+    /// First page the chunk is on.
     pub page: u16,
+    pub segments: Vec<Segment>,
+    pub parent: Option<Arc<ParentChunk>>,
 }
 
 /// Extracts a PDF and chunks it with `chunk_pages`.
@@ -13,22 +40,11 @@ pub fn extract_and_chunk(pdf_source: PdfSource) -> Result<Vec<Chunk>> {
     Ok(chunk_pages(&extract_pages(pdf_source)?))
 }
 
-/// Splits each page into chunks of at most 500 chars, dropping fragments
-/// `is_valid_chunk` rejects. Chunks never cross a page boundary.
+/// The current chunker: each page split into chunks of at most 500 chars
+/// (`strategies::fixed`), dropping fragments `is_valid_chunk` rejects.
+/// Chunks never cross a page boundary.
 pub fn chunk_pages(pages: &[Page]) -> Vec<Chunk> {
-    let splitter = TextSplitter::new(500);
-    let mut chunks = Vec::new();
-    for page in pages {
-        for text in splitter.chunks(&page.content) {
-            if is_valid_chunk(text) {
-                chunks.push(Chunk {
-                    content: text.to_string(),
-                    page: page.page_num,
-                });
-            }
-        }
-    }
-    chunks
+    crate::strategies::fixed(pages, false)
 }
 
 /// Rejects fragments not worth indexing: too short, too few words, mostly

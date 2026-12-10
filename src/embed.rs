@@ -65,6 +65,17 @@ pub fn get_embeddings(original: Vec<Chunk>) -> Result<Embeddings, Error> {
     Ok(Embeddings { original, embedded })
 }
 
+/// Embeds arbitrary texts (sentences, windows) with the same model.
+pub fn embed_texts<S: AsRef<str> + Send + Sync>(texts: &[S]) -> Result<Vec<Vec<f32>>, Error> {
+    if texts.is_empty() {
+        return Ok(Vec::new());
+    }
+    let model =
+        MODEL_CELL.get_or_try_init(|| initialize_model().map(|m| Arc::new(RwLock::new(m))))?;
+    let mut model_guard = model.write().unwrap();
+    model_guard.embed(texts, Some(64))
+}
+
 pub fn embed_query(query: &str) -> Result<Vec<f32>, Error> {
     let model = MODEL_CELL.get_or_try_init(|| {
         let result = initialize_model();

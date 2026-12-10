@@ -31,14 +31,86 @@ use vb::extract::{Page, PdfSource, extract_pages_filtered};
 /// A chunker under test.
 pub struct Strategy {
     pub name: &'static str,
-    pub run: fn(&[Page]) -> Vec<Chunk>,
+    pub run: fn(&[Page]) -> Result<Vec<Chunk>>,
 }
 
+/// Every strategy in `vb::strategies`, page-local and cross-page
+/// (`-xpage`). See eval/strategies.md.
 pub fn strategies() -> Vec<Strategy> {
-    vec![Strategy {
-        name: "fixed-500",
-        run: vb::chunk::chunk_pages,
-    }]
+    use vb::strategies as s;
+    vec![
+        Strategy {
+            name: "fixed-500",
+            run: |p| Ok(s::fixed(p, false)),
+        },
+        Strategy {
+            name: "fixed-500-xpage",
+            run: |p| Ok(s::fixed(p, true)),
+        },
+        // Size controls: fixed chunks as large as the other strategies'
+        // results, to tell what size alone does to retrieval.
+        Strategy {
+            name: "fixed-650",
+            run: |p| Ok(s::fixed_size(p, false, 650)),
+        },
+        Strategy {
+            name: "fixed-650-xpage",
+            run: |p| Ok(s::fixed_size(p, true, 650)),
+        },
+        Strategy {
+            name: "fixed-800",
+            run: |p| Ok(s::fixed_size(p, false, 800)),
+        },
+        Strategy {
+            name: "fixed-800-xpage",
+            run: |p| Ok(s::fixed_size(p, true, 800)),
+        },
+        Strategy {
+            name: "paragraph",
+            run: |p| Ok(s::paragraph(p, false)),
+        },
+        Strategy {
+            name: "paragraph-xpage",
+            run: |p| Ok(s::paragraph(p, true)),
+        },
+        Strategy {
+            name: "semantic",
+            run: |p| s::semantic(p, false),
+        },
+        Strategy {
+            name: "semantic-xpage",
+            run: |p| s::semantic(p, true),
+        },
+        Strategy {
+            name: "parent-child",
+            run: |p| Ok(s::parent_child(p, false)),
+        },
+        Strategy {
+            name: "parent-child-xpage",
+            run: |p| Ok(s::parent_child(p, true)),
+        },
+    ]
+}
+
+/// What a search returns for these chunks: the chunks themselves, or for
+/// parent-child each distinct parent once, in order.
+pub fn units(chunks: Vec<Chunk>) -> Vec<Chunk> {
+    if !chunks.iter().any(|c| c.parent.is_some()) {
+        return chunks;
+    }
+    let mut seen = std::collections::HashSet::new();
+    chunks
+        .into_iter()
+        .filter_map(|c| {
+            let p = c.parent?;
+            seen.insert(p.id).then(|| Chunk {
+                content: p.content.clone(),
+                page: p.segments.first().map_or(c.page, |s| s.page),
+                segments: p.segments.clone(),
+                parent: None,
+            })
+        })
+        .collect()
 }
 
 #[derive(ClapArgs)]
@@ -157,9 +229,9 @@ pub fn run(books: &[Book], out: &Path, args: &Args) -> Result<()> {
     );
 
     let mut summary = String::from(
-        "| strategy | chunks | median chars | p10–p90 chars | starts mid-sentence | ends mid-sentence | text kept | \
+        "| strategy | chunks | median chars | p10–p90 chars | starts mid-sentence | ends mid-sentence | text kept | cross-page | \
          purity ¶ | pure ¶ | seams found ¶ | chunks/passage ¶ | purity hidden | pure hidden | seams found hidden | chunks/passage hidden |\n\
-         |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n",
+         |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n",
     );
     let mut per_book = String::from(
         "| book | strategy | chunks | median chars | starts mid | ends mid | text kept |\n|---|---|---|---|---|---|---|\n",
@@ -170,7 +242,7 @@ pub fn run(books: &[Book], out: &Path, args: &Args) -> Result<()> {
         std::fs::create_dir_all(&dir)?;
         let mut all = ChunkStats::default();
         for book in &corpus {
-            let chunks = (strategy.run)(&book.pages);
+            let chunks = units((strategy.run)(&book.pages)?);
             let mut st = ChunkStats::default();
             st.add(&book.pages, &chunks);
             all.add(&book.pages, &chunks);
@@ -188,15 +260,17 @@ pub fn run(books: &[Book], out: &Path, args: &Args) -> Result<()> {
             )?;
         }
 
-        let para = stitch_eval(strategy, &docs_para);
-        let hidden = stitch_eval(strategy, &docs_hidden);
+        let chunks_para = chunk_docs(strategy, &docs_para)?;
+        let chunks_hidden = chunk_docs(strategy, &docs_hidden)?;
+        let para = stitch_eval(&docs_para, &chunks_para);
+        let hidden = stitch_eval(&docs_hidden, &chunks_hidden);
         let stitch_dir = out.join("stitched");
         std::fs::create_dir_all(&stitch_dir)?;
         write_stitch_samples(
             &stitch_dir.join(format!("{}.md", strategy.name)),
             strategy,
-            &docs_para,
-            &docs_hidden,
+            (&docs_para, &chunks_para),
+            (&docs_hidden, &chunks_hidden),
         )?;
 
         writeln!(
@@ -253,6 +327,7 @@ struct ChunkStats {
     lens: Vec<usize>,
     starts_mid: usize,
     ends_mid: usize,
+    cross_page: usize,
     chunk_chars: usize,
     page_chars: usize,
 }
@@ -283,6 +358,7 @@ impl ChunkStats {
             self.chunk_chars += non_space(&c.content);
             self.starts_mid += starts_mid(&c.content) as usize;
             self.ends_mid += ends_mid(&c.content) as usize;
+            self.cross_page += (c.segments.len() > 1) as usize;
         }
     }
 
@@ -315,14 +391,15 @@ impl ChunkStats {
 
     fn cells_long(&self) -> String {
         format!(
-            "{} | {} | {}–{} | {:.0}% | {:.0}% | {:.0}%",
+            "{} | {} | {}–{} | {:.0}% | {:.0}% | {:.0}% | {:.0}%",
             self.lens.len(),
             self.quantile(0.5),
             self.quantile(0.1),
             self.quantile(0.9),
             self.pct(self.starts_mid),
             self.pct(self.ends_mid),
-            self.kept()
+            self.kept(),
+            self.pct(self.cross_page)
         )
     }
 }
@@ -340,7 +417,11 @@ fn write_chunks(path: &Path, label: &str, chunks: &[Chunk]) -> Result<()> {
         writeln!(
             md,
             "### #{i} · p.{} · {} chars{}\n\n```text\n{}\n```\n",
-            c.page,
+            c.segments
+                .iter()
+                .map(|s| s.page.to_string())
+                .collect::<Vec<_>>()
+                .join("+"),
             c.content.chars().count(),
             if flags.is_empty() {
                 String::new()
@@ -494,15 +575,30 @@ fn locate(text: &str, chunks: &[Chunk]) -> Vec<Option<(usize, usize)>> {
         .collect()
 }
 
-fn stitch_eval(strategy: &Strategy, docs: &[StitchedDoc]) -> StitchStats {
+/// Chunks all stitched documents in one call, as one book whose pages are
+/// the documents, so a strategy sees as much text as in a real book (the
+/// semantic threshold is a percentile over everything it is given). Page
+/// numbers skip by two so cross-page strategies never join two documents.
+fn chunk_docs(strategy: &Strategy, docs: &[StitchedDoc]) -> Result<Vec<Vec<Chunk>>> {
+    let pages: Vec<Page> = docs
+        .iter()
+        .enumerate()
+        .map(|(i, d)| Page {
+            content: d.text.clone(),
+            page_num: (2 * i + 1) as u16,
+        })
+        .collect();
+    let mut per_doc: Vec<Vec<Chunk>> = vec![Vec::new(); docs.len()];
+    for c in units((strategy.run)(&pages)?) {
+        per_doc[(c.page as usize - 1) / 2].push(c);
+    }
+    Ok(per_doc)
+}
+
+fn stitch_eval(docs: &[StitchedDoc], chunks: &[Vec<Chunk>]) -> StitchStats {
     let mut st = StitchStats::default();
-    for doc in docs {
-        let page = Page {
-            content: doc.text.clone(),
-            page_num: 1,
-        };
-        let chunks = (strategy.run)(std::slice::from_ref(&page));
-        let ranges = locate(&doc.text, &chunks);
+    for (doc, chunks) in docs.iter().zip(chunks) {
+        let ranges = locate(&doc.text, chunks);
         st.passages += doc.passages.len();
         st.seams += doc.passages.len().saturating_sub(1);
         let starts: Vec<usize> = ranges.iter().flatten().map(|r| r.0).collect();
@@ -538,27 +634,22 @@ fn stitch_eval(strategy: &Strategy, docs: &[StitchedDoc]) -> StitchStats {
 fn write_stitch_samples(
     path: &Path,
     strategy: &Strategy,
-    para: &[StitchedDoc],
-    hidden: &[StitchedDoc],
+    para: (&[StitchedDoc], &[Vec<Chunk>]),
+    hidden: (&[StitchedDoc], &[Vec<Chunk>]),
 ) -> Result<()> {
     let mut md = format!(
         "# {}: stitched documents\n\n‖ marks a seam between passages from different sources.\n\n",
         strategy.name
     );
-    for (mode, docs) in [
+    for (mode, (docs, all_chunks)) in [
         ("seams as paragraph breaks", para),
         ("hidden seams", hidden),
     ] {
         writeln!(md, "## {mode}\n")?;
-        for (d, doc) in docs.iter().take(3).enumerate() {
+        for (d, (doc, chunks)) in docs.iter().zip(all_chunks).take(3).enumerate() {
             writeln!(md, "### Document {d}\n")?;
-            let page = Page {
-                content: doc.text.clone(),
-                page_num: 1,
-            };
-            let chunks = (strategy.run)(std::slice::from_ref(&page));
             let seams: Vec<usize> = doc.passages.iter().skip(1).map(|p| p.0).collect();
-            for (i, (c, r)) in chunks.iter().zip(locate(&doc.text, &chunks)).enumerate() {
+            for (i, (c, r)) in chunks.iter().zip(locate(&doc.text, chunks)).enumerate() {
                 let Some((cs, ce)) = r else {
                     writeln!(md, "chunk {i}: not found in document text\n")?;
                     continue;

@@ -56,6 +56,17 @@ pub async fn store_embeddings(
             payload.insert("filename".to_string(), Value::from(unique_filename.clone()));
             payload.insert("text".to_string(), Value::from(chunk.content.clone()));
             payload.insert("page".to_string(), Value::from(chunk.page as f32));
+            // Parent-child: search matches this chunk, a hit returns its parent.
+            if let Some(parent) = &chunk.parent {
+                payload.insert(
+                    "parent_id".to_string(),
+                    Value::from(format!("{}#{}", unique_filename, parent.id)),
+                );
+                payload.insert(
+                    "parent_text".to_string(),
+                    Value::from(parent.content.clone()),
+                );
+            }
             PointStruct::new(uuid::Uuid::new_v4().to_string(), embedding, payload)
         })
         .collect();
@@ -73,6 +84,17 @@ pub async fn run_query(
     filename: &str,
     query: &str,
 ) -> Result<SearchResponse, anyhow::Error> {
+    run_query_limit(client, collection_name, filename, query, 5).await
+}
+
+/// Like `run_query`, returning up to `limit` results.
+pub async fn run_query_limit(
+    client: &Qdrant,
+    collection_name: &str,
+    filename: &str,
+    query: &str,
+    limit: u64,
+) -> Result<SearchResponse, anyhow::Error> {
     let emb_query = match embed::embed_query(query) {
         Ok(embedding) => embedding,
         Err(e) => {
@@ -85,7 +107,7 @@ pub async fn run_query(
 
     let search_result = client
         .search_points(
-            SearchPointsBuilder::new(collection_name, emb_query, 5)
+            SearchPointsBuilder::new(collection_name, emb_query, limit)
                 .filter(filename_filter)
                 .with_payload(true)
                 .build(),

@@ -7,7 +7,8 @@
 //! A result is a hit when its text contains the question's answer span,
 //! compared on letters and digits only (case, spacing and punctuation
 //! ignored). Reported per strategy, and split by question style:
-//! - reachable: questions whose answer lies inside a single chunk at all.
+//! - reachable: questions whose answer lies inside a single chunk (for
+//!   parent-child, a single parent) at all.
 //!   No search can do better; an answer split across two chunks or dropped
 //!   by `is_valid_chunk` is lost before search starts.
 //! - hit@1, hit@5: answer in the first result, or in any of the top 5
@@ -15,7 +16,7 @@
 //! - chars returned: total text in the top 5, so a strategy cannot win just
 //!   by returning more text
 
-use crate::chunking::{BookPages, Strategy, load_corpus, strategies};
+use crate::chunking::{BookPages, Strategy, load_corpus, strategies, units};
 use crate::corpus::Book;
 use anyhow::{Context, Result, anyhow};
 use clap::Args as ClapArgs;
@@ -197,6 +198,7 @@ pub fn run(books: &[Book], out: &Path, args: &Args) -> Result<()> {
         "| book | strategy | questions | reachable | hit@1 | hit@5 | MRR | chars returned |\n|---|---|---|---|---|---|---|---|\n",
     );
 
+    let mut all_results: Vec<(&str, Vec<QueryResult>)> = Vec::new();
     for strategy in &chosen {
         eprintln!("strategy {}", strategy.name);
         let _ = runtime.block_on(client.delete_collection(COLLECTION));
@@ -248,7 +250,10 @@ pub fn run(books: &[Book], out: &Path, args: &Args) -> Result<()> {
             strategy.name,
             &results,
         )?;
+        all_results.push((strategy.name, results));
     }
+
+    let comparison = compare_to_baseline(&out, &all_results)?;
 
     let mut skipped_md = String::new();
     for q in &skipped {
@@ -262,7 +267,7 @@ pub fn run(books: &[Book], out: &Path, args: &Args) -> Result<()> {
          - **hit@1 / hit@5**: answer in the first result / in the top 5\n\
          - **MRR**: mean of 1/rank of the first hit\n\
          - **chars returned**: text in the top 5 results, per question\n\n\
-         ## Summary\n\n{summary}\n## Per book\n\n{per_book}\n\
+         ## Summary\n\n{summary}\n{comparison}## Per book\n\n{per_book}\n\
          Every question with its top 5 results: `<strategy>.md`.\n{}",
         args.queries.display(),
         if skipped.is_empty() {
@@ -273,11 +278,16 @@ pub fn run(books: &[Book], out: &Path, args: &Args) -> Result<()> {
     );
     std::fs::write(out.join("report.md"), &report)?;
     println!("{summary}");
+    println!("{comparison}");
     println!("Report: {}", out.join("report.md").display());
     Ok(())
 }
 
 /// Chunks, embeds and stores one book, then asks its questions.
+///
+/// Parent-child: the small chunks are what gets embedded and searched, and
+/// each hit is replaced by its parent; the top 25 hits are fetched so that
+/// after merging hits from the same parent there are still 5 results.
 fn run_book(
     runtime: &tokio::runtime::Runtime,
     client: &Qdrant,
@@ -285,8 +295,12 @@ fn run_book(
     book: &BookPages,
     queries: &[&Query],
 ) -> Result<Vec<QueryResult>> {
-    let chunks = (strategy.run)(&book.pages);
-    let chunk_texts: Vec<String> = chunks.iter().map(|c| norm(&c.content)).collect();
+    let chunks = (strategy.run)(&book.pages)?;
+    let has_parents = chunks.iter().any(|c| c.parent.is_some());
+    let unit_texts: Vec<String> = units(chunks.clone())
+        .iter()
+        .map(|c| norm(&c.content))
+        .collect();
     let embeddings = vb::embed::get_embeddings(chunks)?;
     let file = runtime.block_on(vb::qdrant::store_embeddings(
         client,
@@ -298,42 +312,149 @@ fn run_book(
     let mut out = Vec::new();
     for q in queries {
         let answer = norm(&q.answer);
-        let resp = runtime.block_on(vb::qdrant::run_query(
+        let limit = if has_parents { 25 } else { 5 };
+        let resp = runtime.block_on(vb::qdrant::run_query_limit(
             client,
             COLLECTION,
             &file,
             &q.question,
+            limit,
         ))?;
-        let results = resp
-            .result
-            .into_iter()
-            .map(|point| {
-                let text = point
+        let mut seen = std::collections::HashSet::new();
+        let mut results = Vec::new();
+        for point in resp.result {
+            let field = |k: &str| {
+                point
                     .payload
-                    .get("text")
+                    .get(k)
                     .and_then(|v| v.as_str())
                     .map(|s| s.to_string())
-                    .unwrap_or_default();
-                let page = match point.payload.get("page").and_then(|v| v.kind.clone()) {
-                    Some(Kind::DoubleValue(d)) => d as i64,
-                    Some(Kind::IntegerValue(i)) => i,
-                    _ => 0,
+            };
+            let text = if has_parents {
+                let Some(id) = field("parent_id") else {
+                    continue;
                 };
-                let contains_answer = norm(&text).contains(&answer);
-                Hit {
-                    page,
-                    text,
-                    contains_answer,
+                if !seen.insert(id) {
+                    continue;
                 }
-            })
-            .collect();
+                field("parent_text").unwrap_or_default()
+            } else {
+                field("text").unwrap_or_default()
+            };
+            let page = match point.payload.get("page").and_then(|v| v.kind.clone()) {
+                Some(Kind::DoubleValue(d)) => d as i64,
+                Some(Kind::IntegerValue(i)) => i,
+                _ => 0,
+            };
+            let contains_answer = norm(&text).contains(&answer);
+            results.push(Hit {
+                page,
+                text,
+                contains_answer,
+            });
+            if results.len() == 5 {
+                break;
+            }
+        }
         out.push(QueryResult {
             query: (*q).clone(),
-            reachable: chunk_texts.iter().any(|c| c.contains(&answer)),
+            reachable: unit_texts.iter().any(|c| c.contains(&answer)),
             results,
         });
     }
     Ok(out)
+}
+
+const BASELINE: &str = "fixed-500";
+
+/// Per question, against the current chunker: questions a strategy answers
+/// that the baseline misses (won) and the reverse (lost), for hit@5 and
+/// hit@1, with a two-sided sign test on won vs lost. Questions both get
+/// right or both miss say nothing about which is better, so only the
+/// disagreements count. Also writes the questions themselves to
+/// `vs-fixed-500.md`.
+fn compare_to_baseline(out: &Path, all: &[(&str, Vec<QueryResult>)]) -> Result<String> {
+    let Some((_, base)) = all.iter().find(|(n, _)| *n == BASELINE) else {
+        return Ok(format!(
+            "(Comparison skipped: run includes no `{BASELINE}`.)\n\n"
+        ));
+    };
+    let key = |r: &QueryResult| (r.query.book.clone(), r.query.question.clone());
+    let base: HashMap<_, &QueryResult> = base.iter().map(|r| (key(r), r)).collect();
+
+    let mut table = format!(
+        "## Against {BASELINE}, question by question\n\n\
+         **won** = this strategy finds the answer and {BASELINE} does not; **lost** = the reverse. \
+         **p** = two-sided sign test on won vs lost: the chance of a split at least this uneven if the \
+         strategy were no better than {BASELINE}. Below 0.05 is unlikely to be luck.\n\n\
+         | strategy | hit@5 won | hit@5 lost | p | hit@1 won | hit@1 lost | p |\n|---|---|---|---|---|---|---|\n"
+    );
+    let mut detail = format!("# Questions won and lost against {BASELINE} (hit@5)\n\n");
+    for (name, results) in all.iter().filter(|(n, _)| *n != BASELINE) {
+        let (mut w5, mut l5, mut w1, mut l1) = (0, 0, 0, 0);
+        let (mut won, mut lost) = (Vec::new(), Vec::new());
+        for r in results {
+            let Some(b) = base.get(&key(r)) else { continue };
+            let (s5, b5) = (r.first_hit().is_some(), b.first_hit().is_some());
+            let (s1, b1) = (r.first_hit() == Some(0), b.first_hit() == Some(0));
+            match (s5, b5) {
+                (true, false) => {
+                    w5 += 1;
+                    won.push(r);
+                }
+                (false, true) => {
+                    l5 += 1;
+                    lost.push(r);
+                }
+                _ => {}
+            }
+            w1 += (s1 && !b1) as usize;
+            l1 += (!s1 && b1) as usize;
+        }
+        writeln!(
+            table,
+            "| {name} | {w5} | {l5} | {:.3} | {w1} | {l1} | {:.3} |",
+            sign_test(w5, l5),
+            sign_test(w1, l1)
+        )?;
+        writeln!(detail, "## {name}: won {w5}, lost {l5}\n")?;
+        for (label, list) in [("Won", &won), ("Lost", &lost)] {
+            writeln!(detail, "**{label}**\n")?;
+            for r in list {
+                writeln!(
+                    detail,
+                    "- {} ({}) — {} p.{}",
+                    r.query.question,
+                    r.query.style(),
+                    r.query.book,
+                    r.query.page
+                )?;
+            }
+            writeln!(detail)?;
+        }
+    }
+    std::fs::write(out.join(format!("vs-{BASELINE}.md")), detail)?;
+    table.push_str(&format!(
+        "\nThe questions themselves: `vs-{BASELINE}.md`.\n\n"
+    ));
+    Ok(table)
+}
+
+/// Two-sided exact sign test: probability of a won/lost split at least
+/// this uneven when each disagreement is a fair coin flip.
+fn sign_test(won: usize, lost: usize) -> f64 {
+    let n = won + lost;
+    if n == 0 {
+        return 1.0;
+    }
+    let k = won.min(lost);
+    // P(X <= k) for X ~ Binomial(n, 1/2), summed in log space.
+    let ln_choose =
+        |n: usize, k: usize| -> f64 { (1..=k).map(|i| ((n - k + i) as f64 / i as f64).ln()).sum() };
+    let tail: f64 = (0..=k)
+        .map(|i| (ln_choose(n, i) - n as f64 * std::f64::consts::LN_2).exp())
+        .sum();
+    (2.0 * tail).min(1.0)
 }
 
 /// Every question with its top 5 results, hits marked ✓.
@@ -375,4 +496,19 @@ fn write_results(path: &Path, strategy: &str, results: &[QueryResult]) -> Result
     }
     std::fs::write(path, md)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sign_test;
+
+    #[test]
+    fn sign_test_matches_known_values() {
+        assert_eq!(sign_test(0, 0), 1.0);
+        assert!((sign_test(5, 5) - 1.0).abs() < 1e-9);
+        // 10 vs 0: 2 * (1/2)^10
+        assert!((sign_test(10, 0) - 2.0 / 1024.0).abs() < 1e-12);
+        // 8 vs 2 (n=10, k=2): 2 * (1 + 10 + 45) / 1024
+        assert!((sign_test(8, 2) - 112.0 / 1024.0).abs() < 1e-12);
+    }
 }
